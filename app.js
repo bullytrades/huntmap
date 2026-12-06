@@ -59,7 +59,8 @@ const map = new maplibregl.Map({
         multiplier: FT, contourLayer:'contours', elevationKey:'ele', levelKey:'level',
         thresholds: {10:[200,1000], 12:[100,500], 13:[40,200], 14:[20,100], 15:[10,50]}})]},
       arcParcels: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
-      hi: {type:'geojson', data:{type:'FeatureCollection', features:[]}}
+      hi: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
+      scent: {type:'geojson', data:{type:'FeatureCollection', features:[]}}
     },
     layers: [
       {id:'sat', type:'raster', source:'sat'},
@@ -78,6 +79,8 @@ const map = new maplibregl.Map({
       {id:'places', type:'raster', source:'places'},
       {id:'arc-fill', type:'fill', source:'arcParcels', paint:{'fill-color':'#ffd23f', 'fill-opacity':0.04}},
       {id:'arc-line', type:'line', source:'arcParcels', paint:{'line-color':'#ffd23f', 'line-width':['interpolate',['linear'],['zoom'],13,0.6,17,2]}},
+      {id:'scent-fill', type:'fill', source:'scent', paint:{'fill-color':['case',['get','ok'],'#ffb347','#ff4d4d'], 'fill-opacity':0.28}},
+      {id:'scent-line', type:'line', source:'scent', paint:{'line-color':['case',['get','ok'],'#ffb347','#ff4d4d'], 'line-width':1.5, 'line-dasharray':[2,2]}},
       {id:'hi-fill', type:'fill', source:'hi', paint:{'fill-color':'#ff6a13', 'fill-opacity':0.18}},
       {id:'hi-line', type:'line', source:'hi', paint:{'line-color':'#ff6a13', 'line-width':3}}
     ]
@@ -95,7 +98,7 @@ map.on('mousemove', e => showCoords(e.lngLat));
 map.on('move', () => { if (!matchMedia('(hover:hover)').matches) showCoords(map.getCenter()); });
 
 /* ---------- panels ---------- */
-const panels = {layers: $('panelLayers'), list: $('panelList')};
+const panels = {layers: $('panelLayers'), list: $('panelList'), wind: $('panelWind')};
 const openPanel = name => Object.entries(panels).forEach(([k, p]) => p.hidden = k !== name ? true : !p.hidden);
 $('btnLayers').onclick = () => openPanel('layers');
 $('btnList').onclick = () => { renderList(); openPanel('list'); };
@@ -103,7 +106,7 @@ document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.close
 
 /* ---------- layer toggles ---------- */
 const vis = (id, on) => map.getLayer(id) && map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
-const prefs = Object.assign({base:'hybrid', pub:true, dec:true, cov:false, par:true, hill:false, con:false, ex:1.5}, store.get('prefs', {}));
+const prefs = Object.assign({base:'hybrid', pub:true, dec:true, cov:false, par:true, hill:false, con:false, scent:true, ex:1.5}, store.get('prefs', {}));
 function applyLayers() {
   vis('sat', prefs.base !== 'topo'); vis('topo', prefs.base === 'topo');
   vis('roads', prefs.base === 'hybrid'); vis('places', prefs.base === 'hybrid');
@@ -118,6 +121,8 @@ $('ovPublic').checked = prefs.pub; $('ovParcels').checked = prefs.par; $('ovHill
 $('exag').value = prefs.ex; $('exOut').textContent = prefs.ex + '×';
 document.querySelectorAll('input[name=base]').forEach(r => r.onchange = () => { prefs.base = r.value; applyLayers(); });
 $('ovPublic').onchange = e => { prefs.pub = e.target.checked; applyLayers(); };
+$('ovScent').checked = prefs.scent;
+$('ovScent').onchange = e => { prefs.scent = e.target.checked; store.set('prefs', prefs); updateCones(); };
 $('ovDec').checked = prefs.dec; $('ovCov').checked = prefs.cov;
 $('ovDec').onchange = e => { prefs.dec = e.target.checked; applyLayers(); };
 $('ovCov').onchange = e => { prefs.cov = e.target.checked; applyLayers(); if (prefs.cov) map.getZoom() > 11 && map.easeTo({zoom: 8}); };
@@ -186,7 +191,7 @@ function setupParcels() {
 const COUNTY_SERVICES = [
   {name:'Saratoga County', url:'https://spatialags.vhb.com/arcgis/rest/services/29820_Saratoga/NY_County_Saratoga/MapServer', status:'Connecting…'}
 ];
-const APP_VERSION = 11;
+const APP_VERSION = 12;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.qlayer}`);
 function renderStatus() {
@@ -517,6 +522,73 @@ async function identify(e) {
   $('copyLL').onclick = () => navigator.clipboard.writeText(fmt(ll.lat, ll.lng)).then(() => toast('Copied'), () => toast(fmt(ll.lat, ll.lng)));
 }
 
+/* ---------- wind (Open-Meteo, free, no key) ---------- */
+const DIRS = ['N','NE','E','SE','S','SW','W','NW'];
+const dirOf = deg => DIRS[Math.round(((deg % 360) + 360) % 360 / 45) % 8];
+const wind = {deg: null, dir: '', mph: 0, gust: 0, hours: [], at: 0, where: null};
+const isStand = w => ['stand', 'blind'].includes(w.type);
+// true = wind is one of the stand's good winds, false = it isn't, null = unknown / not set
+const windOk = w => (!isStand(w) || !w.winds?.length || wind.deg == null) ? null : w.winds.includes(wind.dir);
+async function fetchWind(force) {
+  const c = map.getCenter();
+  if (!force && wind.where && Date.now() - wind.at < 10 * 60e3 && distM(wind.where, c) < 8000) return;
+  try {
+    const q = new URLSearchParams({latitude: c.lat.toFixed(3), longitude: c.lng.toFixed(3), current: 'wind_speed_10m,wind_direction_10m,wind_gusts_10m,temperature_2m',
+      hourly: 'wind_speed_10m,wind_direction_10m,wind_gusts_10m', wind_speed_unit: 'mph', temperature_unit: 'fahrenheit', timezone: 'auto', forecast_hours: '13'});
+    const j = await (await fetch(`https://api.open-meteo.com/v1/forecast?${q}`)).json();
+    if (!j.current) throw new Error(j.reason || 'no data');
+    Object.assign(wind, {deg: j.current.wind_direction_10m, mph: Math.round(j.current.wind_speed_10m), gust: Math.round(j.current.wind_gusts_10m),
+      temp: Math.round(j.current.temperature_2m), at: Date.now(), where: {lng: c.lng, lat: c.lat}});
+    wind.dir = dirOf(wind.deg);
+    wind.hours = (j.hourly?.time || []).map((t, k) => ({t, deg: j.hourly.wind_direction_10m[k], mph: Math.round(j.hourly.wind_speed_10m[k]), gust: Math.round(j.hourly.wind_gusts_10m[k])})).slice(1, 13);
+    renderWind(); drawMarkers(); renderList();
+  } catch (e) { $('windTxt').textContent = 'Wind unavailable'; }
+}
+function distM(a, b) { const R = 6371e3, r = Math.PI / 180, x = (b.lng - a.lng) * r * Math.cos((a.lat + b.lat) / 2 * r), y = (b.lat - a.lat) * r; return Math.hypot(x, y) * R; }
+const arrow = (deg, size = 22) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" style="transform:rotate(${(deg + 180) % 360}deg)"><path d="M12 2l6 18-6-4-6 4z" fill="currentColor"/></svg>`;
+function renderWind() {
+  if (wind.deg == null) return;
+  $('windArrow').style.transform = `rotate(${(wind.deg + 180 - map.getBearing()) % 360}deg)`;
+  $('windTxt').textContent = `${wind.dir} ${wind.mph} mph`;
+  $('windNow').innerHTML = `<div class="wbig"><span class="warr">${arrow(wind.deg, 54)}</span><div><b>${esc(wind.dir)} ${wind.mph} mph</b><small>from ${Math.round(wind.deg)}° · gusts ${wind.gust} mph${wind.temp != null ? ' · ' + wind.temp + '°F' : ''}</small></div></div>
+    <p class="note">Arrow shows where the wind (and your scent) is blowing <b>to</b>.</p>`;
+  const stands = wps.filter(isStand);
+  const good = stands.filter(w => windOk(w) === true), bad = stands.filter(w => windOk(w) === false), unset = stands.filter(w => windOk(w) === null);
+  $('windStands').innerHTML = !stands.length ? '<p class="note">Add tree stands with <b>Pin</b> and pick their good winds to see which to hunt.</p>' :
+    [['Hunt these now', good, 'good'], ['Avoid on this wind', bad, 'bad'], ['No good winds set', unset, '']].filter(g => g[1].length)
+      .map(([h, list, cls]) => `<h3>${h}</h3><ul class="wlist">${list.map(w => `<li><button type="button" data-id="${esc(w.id)}"><span class="wtag ${cls}">${esc((w.winds || []).join(' ') || 'set winds')}</span>${esc(w.name)}</button></li>`).join('')}</ul>`).join('');
+  $('windHours').innerHTML = wind.hours.map(h => `<li><span>${new Date(h.t).toLocaleTimeString([], {hour: 'numeric'})}</span><span class="warr">${arrow(h.deg, 18)}</span><b>${dirOf(h.deg)}</b><span>${h.mph} mph</span><small>gust ${h.gust}</small></li>`).join('');
+  $('windAge').textContent = `Wind at map center · updated ${new Date(wind.at).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})} · Open-Meteo`;
+}
+$('windStands').onclick = e => {
+  const b = e.target.closest('button[data-id]'); if (!b) return;
+  const w = wps.find(x => x.id === b.dataset.id); if (!w) return;
+  panels.wind.hidden = true; map.flyTo({center: [w.lng, w.lat], zoom: Math.max(map.getZoom(), 16)}); showWaypoint(w);
+};
+$('windBtn').onclick = () => { fetchWind(); renderWind(); openPanel('wind'); };
+$('windRefresh').onclick = () => fetchWind(true);
+map.on('rotate', renderWind);
+map.on('moveend', () => fetchWind());
+setInterval(() => fetchWind(true), 15 * 60e3);
+// scent cones: a 30° wedge, 300 yards downwind of each stand
+function dest(lng, lat, brg, m) {
+  const R = 6371e3, r = Math.PI / 180, d = m / R, b = brg * r, p1 = lat * r, l1 = lng * r;
+  const p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(b));
+  const l2 = l1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(p1), Math.cos(d) - Math.sin(p1) * Math.sin(p2));
+  return [l2 / r, p2 / r];
+}
+function updateCones() {
+  const src = map.getSource && map.getSource('scent'); if (!src) return;
+  if (!prefs.scent || wind.deg == null) return src.setData({type:'FeatureCollection', features:[]});
+  const down = (wind.deg + 180) % 360, len = 274;
+  src.setData({type:'FeatureCollection', features: wps.filter(isStand).map(w => {
+    const ring = [[w.lng, w.lat]];
+    for (let a = -15; a <= 15; a += 5) ring.push(dest(w.lng, w.lat, down + a, len));
+    ring.push([w.lng, w.lat]);
+    return {type:'Feature', properties:{ok: windOk(w) !== false}, geometry:{type:'Polygon', coordinates:[ring]}};
+  })});
+}
+
 /* ---------- waypoints ---------- */
 let wps = store.get('wps', []);
 const markers = new Map();
@@ -525,11 +597,14 @@ function drawMarkers() {
   markers.forEach(m => m.remove()); markers.clear();
   for (const w of wps) {
     const el = document.createElement('div'); el.className = 'pin'; el.innerHTML = pinSvg(typeOf(w.type)); el.title = w.name;
+    const ok = windOk(w);
+    if (ok !== null) { const d = document.createElement('span'); d.className = 'wdot ' + (ok ? 'good' : 'bad'); d.title = ok ? 'Good wind right now' : 'Bad wind right now'; el.appendChild(d); }
     el.addEventListener('click', ev => { ev.stopPropagation(); showWaypoint(w); });
     const m = new maplibregl.Marker({element: el, anchor: 'bottom', draggable: true}).setLngLat([w.lng, w.lat]).addTo(map);
-    m.on('dragend', () => { const p = m.getLngLat(); w.lng = p.lng; w.lat = p.lat; store.set('wps', wps); toast(`Moved “${w.name}”`); });
+    m.on('dragend', () => { const p = m.getLngLat(); w.lng = p.lng; w.lat = p.lat; store.set('wps', wps); updateCones(); toast(`Moved “${w.name}”`); });
     markers.set(w.id, m);
   }
+  updateCones();
 }
 async function showWaypoint(w) {
   const t = typeOf(w.type), ll = {lng: w.lng, lat: w.lat};
@@ -537,6 +612,8 @@ async function showWaypoint(w) {
   setHi(null);
   showInfo(`<span class="tag wp">${esc(t.label)}</span><h2>${esc(w.name)}</h2>` + kv([
     ['Coordinates', fmt(w.lat, w.lng)], ['Elevation', el], ['From you', me ? distBearing(me, ll) : ''],
+    ['Good winds', (w.winds || []).join(', ') || (isStand(w) ? 'Not set (Edit to add)' : '')],
+    ['Right now', windOk(w) === null ? '' : `${windOk(w) ? 'Good' : 'Bad'} wind: ${wind.dir} ${wind.mph} mph`],
     ['Notes', w.notes], ['Added', new Date(w.created).toLocaleDateString()]
   ]) + `<div class="btnrow"><button class="primary" id="wpEditBtn">Edit</button><button id="wpCopy">Copy coordinates</button></div>`);
   $('wpEditBtn').onclick = () => { $('info').hidden = true; editWaypoint(w); };
@@ -546,7 +623,7 @@ function renderList() {
   const f = $('wpFilter').value.toLowerCase();
   const items = wps.filter(w => !f || (w.name + ' ' + w.notes + ' ' + typeOf(w.type).label).toLowerCase().includes(f));
   $('wpEmpty').hidden = wps.length > 0;
-  $('wpList').innerHTML = items.map(w => `<li data-id="${esc(w.id)}"><span class="ic">${iconSvg(typeOf(w.type))}</span><span><b>${esc(w.name)}</b><small>${esc(typeOf(w.type).label)} · ${fmt(w.lat, w.lng)}</small></span></li>`).join('');
+  $('wpList').innerHTML = items.map(w => `<li data-id="${esc(w.id)}"><span class="ic">${iconSvg(typeOf(w.type))}</span><span><b>${esc(w.name)}</b><small>${esc(typeOf(w.type).label)}${w.winds?.length ? ' · winds ' + esc(w.winds.join(' ')) : ''}</small></span>${windOk(w) === null ? '' : `<span class="wtag ${windOk(w) ? 'good' : 'bad'}">${windOk(w) ? 'Good wind' : 'Bad wind'}</span>`}</li>`).join('');
 }
 $('wpFilter').oninput = renderList;
 $('wpList').onclick = e => {
@@ -557,6 +634,8 @@ $('wpList').onclick = e => {
 };
 
 $('wpTypes').innerHTML = TYPES.map(t => `<label><input type="radio" name="wptype" value="${t.id}"><span>${iconSvg(t)}${t.label}</span></label>`).join('');
+$('wpWinds').innerHTML = DIRS.map(d => `<label><input type="checkbox" name="wpwind" value="${d}"><span>${d}</span></label>`).join('');
+const showWindSet = () => { const t = document.querySelector('input[name=wptype]:checked')?.value; $('windSet').hidden = !['stand', 'blind'].includes(t); };
 let editing = null, editLL = null;
 function editWaypoint(w, ll) {
   editing = w; editLL = w ? {lng: w.lng, lat: w.lat} : ll;
@@ -564,10 +643,13 @@ function editWaypoint(w, ll) {
   $('wpName').value = w ? w.name : `Stand ${wps.filter(x => x.type === 'stand').length + 1}`;
   $('wpNotes').value = w ? w.notes : '';
   document.querySelector(`input[name=wptype][value=${w ? w.type : 'stand'}]`).checked = true;
+  document.querySelectorAll('input[name=wpwind]').forEach(cb => cb.checked = !!w?.winds?.includes(cb.value));
+  showWindSet();
   $('wpPos').textContent = fmt(editLL.lat, editLL.lng);
   $('wpDelete').hidden = !w; $('dlg').hidden = false; $('wpName').focus(); $('wpName').select();
 }
 document.querySelectorAll('input[name=wptype]').forEach(r => r.onchange = () => {
+  showWindSet();
   if (!editing && /^(Stand|Ground blind|Trail cam|Feeder|Bedding|Scrape|Harvest|Parking|Other)( \/ \w+)? \d+$/.test($('wpName').value)) {
     const t = typeOf(r.value); $('wpName').value = `${t.label} ${wps.filter(x => x.type === t.id).length + 1}`;
   }
@@ -576,7 +658,9 @@ $('wpCancel').onclick = () => $('dlg').hidden = true;
 $('dlg').onclick = e => { if (e.target === $('dlg')) $('dlg').hidden = true; };
 $('wpForm').onsubmit = e => {
   e.preventDefault();
-  const data = {name: $('wpName').value.trim() || 'Waypoint', notes: $('wpNotes').value.trim(), type: document.querySelector('input[name=wptype]:checked').value};
+  const data = {name: $('wpName').value.trim() || 'Waypoint', notes: $('wpNotes').value.trim(), type: document.querySelector('input[name=wptype]:checked').value,
+    winds: [...document.querySelectorAll('input[name=wpwind]:checked')].map(cb => cb.value)};
+  if (!['stand', 'blind'].includes(data.type)) data.winds = [];
   if (editing) Object.assign(editing, data);
   else wps.push({id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...data, lng: editLL.lng, lat: editLL.lat, created: Date.now()});
   $('dlg').hidden = true; saveWps(); toast(editing ? 'Waypoint updated' : `Saved “${data.name}”`);
@@ -606,9 +690,9 @@ function download(name, text, type) {
 const xml = s => esc(s).replace(/&#39;/g, '&apos;');
 $('expGpx').onclick = () => download('hunt-waypoints.gpx',
   `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Ridgeline Hunt Map" xmlns="http://www.topografix.com/GPX/1/1">\n` +
-  wps.map(w => `  <wpt lat="${w.lat}" lon="${w.lng}"><name>${xml(w.name)}</name><desc>${xml(w.notes)}</desc><type>${xml(typeOf(w.type).label)}</type></wpt>`).join('\n') + '\n</gpx>\n', 'application/gpx+xml');
+  wps.map(w => `  <wpt lat="${w.lat}" lon="${w.lng}"><name>${xml(w.name)}</name><desc>${xml([w.notes, w.winds?.length ? 'Good winds: ' + w.winds.join(' ') : ''].filter(Boolean).join(' | '))}</desc><type>${xml(typeOf(w.type).label)}</type></wpt>`).join('\n') + '\n</gpx>\n', 'application/gpx+xml');
 $('expJson').onclick = () => download('hunt-waypoints.geojson', JSON.stringify({type:'FeatureCollection',
-  features: wps.map(w => ({type:'Feature', geometry:{type:'Point', coordinates:[w.lng, w.lat]}, properties:{name:w.name, type:w.type, notes:w.notes, created:w.created}}))}, null, 2), 'application/geo+json');
+  features: wps.map(w => ({type:'Feature', geometry:{type:'Point', coordinates:[w.lng, w.lat]}, properties:{name:w.name, type:w.type, notes:w.notes, winds:w.winds || [], created:w.created}}))}, null, 2), 'application/geo+json');
 $('impFile').onchange = async e => {
   const f = e.target.files[0]; if (!f) return; const text = await f.text(); let added = 0;
   const add = (lng, lat, name, notes, type) => { if (isFinite(lng) && isFinite(lat)) { wps.push({id: Math.random().toString(36).slice(2, 10), name: name || 'Imported', notes: notes || '', type: TYPES.find(t => t.id === type || t.label === type)?.id || 'other', lng, lat, created: Date.now()}); added++; } };
@@ -713,7 +797,7 @@ map.on('click', () => { $('results').hidden = true; });
 
 /* ---------- start ---------- */
 map.on('load', () => {
-  setupParcels(); drawMarkers(); renderStatus();
+  setupParcels(); drawMarkers(); renderStatus(); fetchWind(true);
   countyReady = Promise.all(COUNTY_SERVICES.map(discoverCounty));
   if (store.get('3d', false)) set3d(true);
   if (!pcfg.src) toast('Tip: open Layers to connect parcel owner data');

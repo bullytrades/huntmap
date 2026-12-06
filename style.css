@@ -113,3 +113,24 @@ h3{margin:18px 0 8px;font-size:13px;color:var(--mute);font-weight:600}
 .results button{display:block;width:100%;text-align:left;background:transparent;border:0;border-radius:10px;padding:10px}
 .results button:hover,.results button:focus-visible{background:rgba(255,106,19,.16)}
 .results b{display:block;font-size:16px}.results small{color:var(--mute);font-size:13px}
+.windbtn{position:fixed;z-index:4;left:12px;bottom:calc(max(30px,env(safe-area-inset-bottom)) + 40px);display:flex;align-items:center;gap:8px;background:var(--panel);border-radius:12px;padding:8px 12px;font-weight:700;font-size:15px;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+.warrow{display:inline-flex;width:22px;height:22px;color:#7fd3ff;transition:transform .4s}.warrow svg{width:100%;height:100%}
+.wbig{display:flex;align-items:center;gap:14px;margin:6px 0}.wbig b{display:block;font-size:26px}.wbig small{color:var(--mute)}
+.warr{display:inline-flex;color:#7fd3ff}
+.hours{list-style:none;margin:0 0 10px;padding:0}
+.hours li{display:grid;grid-template-columns:56px 24px 34px 60px minmax(0,1fr);align-items:center;gap:6px;padding:6px 2px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.hours small{color:var(--mute)}
+.wlist{list-style:none;margin:0;padding:0}.wlist button{display:flex;gap:10px;align-items:center;width:100%;text-align:left;background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 2px}
+.wtag{font-size:12px;font-weight:700;padding:3px 8px;border-radius:999px;background:#33443a;white-space:nowrap;margin-left:auto}
+.wlist .wtag{margin-left:0}
+.wtag.good{background:#2f9e55;color:#03140a}.wtag.bad{background:#d64545;color:#fff}
+.pin{position:relative}.wdot{position:absolute;top:-2px;right:-2px;width:13px;height:13px;border-radius:50%;border:2px solid #fff}
+.wdot.good{background:#2fbf5f}.wdot.bad{background:#e03b3b}
+.winds{border:1px solid var(--line);border-radius:12px;padding:8px 10px 10px;margin:0}
+.winds legend{font-size:14px;color:var(--ink);padding:0 4px}.winds legend small{color:var(--mute)}
+#wpWinds{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:4px}
+#wpWinds label{cursor:pointer}#wpWinds input{position:absolute;opacity:0}
+#wpWinds span{display:block;text-align:center;padding:9px 0;border:1px solid var(--line);border-radius:10px;font-weight:700;color:var(--ink)}
+#wpWinds input:checked+span{background:#2f9e55;border-color:#2f9e55;color:#03140a}
+#wpWinds input:focus-visible+span{outline:3px solid var(--orange)}
+.sw.sc{background:rgba(255,179,71,.35);border:2px dashed #ffb347}

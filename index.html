@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Ridgeline Hunt Map</title>
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 <div id="map"></div>
@@ -34,6 +34,7 @@
 </nav>
 
 <div id="addHint" class="hint" hidden>Tap the map to drop a pin · <button id="cancelAdd">Cancel</button></div>
+<button id="windBtn" class="windbtn" title="Wind"><span id="windArrow" class="warrow"><svg viewBox="0 0 24 24"><path d="M12 2l6 18-6-4-6 4z" fill="currentColor"/></svg></span><span id="windTxt">Wind…</span></button>
 <div id="coords" class="coords"></div>
 
 <!-- Layers panel -->
@@ -50,6 +51,7 @@
   <label class="row"><input type="checkbox" id="ovDec" checked><span class="sw dec"></span>NY DEC state land (State Forests, WMAs)</label>
   <label class="row"><input type="checkbox" id="ovParcels" checked><span class="sw par"></span>Show all property lines (off = tap to outline)</label>
   <label class="row"><input type="checkbox" id="ovCov"><span class="sw cov"></span>NY counties with owner data</label>
+  <label class="row"><input type="checkbox" id="ovScent" checked><span class="sw sc"></span>Scent cones from stands (wind)</label>
   <label class="row"><input type="checkbox" id="ovHill"><span class="sw hil"></span>Hillshade (see ridges &amp; draws)</label>
   <label class="row"><input type="checkbox" id="ovContour"><span class="sw con"></span>Contour lines (topo)</label>
   <label class="slider">3D exaggeration <output id="exOut">1.5×</output>
@@ -75,6 +77,17 @@
   <ul id="srcStatus" class="note status"></ul>
 </aside>
 
+<!-- Wind -->
+<aside id="panelWind" class="panel" hidden>
+  <div class="phead"><h2>Wind</h2><button class="x" data-close>&times;</button></div>
+  <div id="windNow"><p class="note">Loading wind…</p></div>
+  <div id="windStands"></div>
+  <h3>Next 12 hours</h3>
+  <ul id="windHours" class="hours"></ul>
+  <div class="btnrow"><button id="windRefresh">Refresh</button></div>
+  <p id="windAge" class="note"></p>
+</aside>
+
 <!-- Waypoint list -->
 <aside id="panelList" class="panel" hidden>
   <div class="phead"><h2>My waypoints</h2><button class="x" data-close>&times;</button></div>
@@ -94,6 +107,7 @@
     <h2 id="dlgTitle">New waypoint</h2>
     <label>Name<input id="wpName" required maxlength="60"></label>
     <div class="types" id="wpTypes"></div>
+    <fieldset id="windSet" class="winds"><legend>Good winds for this stand <small>(the wind directions you can hunt it on)</small></legend><div id="wpWinds"></div></fieldset>
     <label>Notes<textarea id="wpNotes" rows="3" placeholder="Wind direction, access route, when it was hung…"></textarea></label>
     <p id="wpPos" class="note"></p>
     <div class="btnrow">
@@ -115,6 +129,6 @@
 
 <script src="vendor/maplibre-gl.js"></script>
 <script src="vendor/maplibre-contour.min.js"></script>
-<script src="app.js?v=11"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>
