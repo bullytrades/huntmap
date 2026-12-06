@@ -179,9 +179,12 @@ function setupParcels() {
 const COUNTY_SERVICES = [
   {name:'Saratoga County', url:'https://spatialags.vhb.com/arcgis/rest/services/29820_Saratoga/NY_County_Saratoga/MapServer', status:'Connecting…'}
 ];
+const APP_VERSION = 4;
+let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.layer}`);
 function renderStatus() {
-  $('srcStatus').innerHTML = COUNTY_SERVICES.map(c => `<li><b>${esc(c.name)} parcels:</b> ${esc(c.status)}</li>`).join('');
+  $('srcStatus').innerHTML = COUNTY_SERVICES.map(c => `<li><b>${esc(c.name)} parcels:</b> ${esc(c.status)}</li>`).join('') +
+    `<li><b>NY State parcels:</b> ${esc(nysStatus)}</li><li>App version ${APP_VERSION}</li>`;
 }
 async function discoverCounty(c, i) {
   try {
@@ -219,6 +222,7 @@ async function loadArcParcels() {
     return j.features || [];
   }));
   if (signal.aborted) return;
+  if (parcelUrl()) { const r0 = results[0]; nysStatus = r0.status === 'fulfilled' ? `connected (${r0.value.length} parcels here)` : 'not reachable: ' + r0.reason.message; renderStatus(); }
   map.getSource('arcParcels').setData({type:'FeatureCollection', features: results.flatMap(r => r.status === 'fulfilled' ? r.value : [])});
   const err = results.find((r, i) => r.status === 'rejected' && urls[i] === parcelUrl() && r.reason.name !== 'AbortError');
   if (err && pcfg.src !== 'nys') toast('Parcel layer error: ' + err.reason.message);
