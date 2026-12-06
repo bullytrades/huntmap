@@ -179,7 +179,7 @@ function setupParcels() {
 const COUNTY_SERVICES = [
   {name:'Saratoga County', url:'https://spatialags.vhb.com/arcgis/rest/services/29820_Saratoga/NY_County_Saratoga/MapServer', status:'Connecting…'}
 ];
-const APP_VERSION = 4;
+const APP_VERSION = 5;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.layer}`);
 function renderStatus() {
@@ -195,17 +195,34 @@ async function discoverCounty(c, i) {
     const L = layers.find(l => /tax.?parcel/i.test(l.name) && !bad.test(l.name)) || layers.find(l => /parcel/i.test(l.name) && !bad.test(l.name));
     if (!L) throw new Error('no parcel layer found (layers: ' + layers.map(l => l.name).slice(0, 8).join(', ') + ')');
     c.layer = L.id;
-    // Prefer vector features (yellow lines + click owner); fall back to the county's own drawn image.
-    const q = new URLSearchParams({where:'1=1', geometry:'-73.6,43.1,-73.599,43.101', geometryType:'esriGeometryEnvelope', inSR:'4326', outFields:'*', outSR:'4326', f:'geojson', resultRecordCount:'1'});
-    const t = await (await fetch(`${c.url}/${L.id}/query?${q}`)).json();
-    if (t.type === 'FeatureCollection') { c.mode = 'query'; c.status = `connected (“${L.name}”)`; loadArcParcels(); }
-    else {
+    // Prefer bare shapes (we draw clean yellow lines, no labels); fall back to the county's image with labels turned off.
+    const q = new URLSearchParams({where:'1=1', geometry:'-73.6,43.1,-73.599,43.101', geometryType:'esriGeometryEnvelope', inSR:'4326', outFields:'*', outSR:'4326', resultRecordCount:'1'});
+    try {
+      await arcQuery(`${c.url}/${L.id}`, q);
+      c.mode = 'query'; c.status = `connected (“${L.name}”)`; loadArcParcels();
+    } catch {
       c.mode = 'raster'; c.status = `connected, image mode (“${L.name}”)`;
-      map.addSource('cty' + i, {type:'raster', tileSize:256, minzoom:13, attribution:c.name, tiles:[exportUrl(c.url, 'show:' + L.id)]});
+      let tiles = exportUrl(c.url, 'show:' + L.id);
+      if (j.supportsDynamicLayers) tiles += '&dynamicLayers=' + encodeURIComponent(JSON.stringify([{id: L.id, source: {type:'mapLayer', mapLayerId: L.id},
+        drawingInfo: {showLabels: false, renderer: {type:'simple', symbol: {type:'esriSFS', style:'esriSFSNull', outline: {type:'esriSLS', style:'esriSLSSolid', color:[255,210,63,255], width:1.5}}}}}]));
+      map.addSource('cty' + i, {type:'raster', tileSize:256, minzoom:13, attribution:c.name, tiles:[tiles]});
       map.addLayer({id:'cty' + i, type:'raster', source:'cty' + i, layout:{visibility: prefs.par ? 'visible' : 'none'}}, 'arc-fill');
     }
   } catch (e) { c.status = 'not reachable: ' + e.message; }
   renderStatus();
+}
+// Query an ArcGIS layer as GeoJSON; older servers only speak Esri JSON, so convert that ourselves.
+const fmtOf = {};
+async function arcQuery(u, params, signal) {
+  const get = async f => { params.set('f', f); const j = await (await fetch(`${u}/query?${params}`, {signal})).json(); if (j.error) throw new Error(j.error.message); return j; };
+  if (fmtOf[u] !== 'json') {
+    try { const j = await get('geojson'); if (j.type === 'FeatureCollection') { fmtOf[u] = 'geojson'; return j.features || []; } }
+    catch (e) { if (e.name === 'AbortError' || fmtOf[u] === 'geojson') throw e; }
+  }
+  const j = await get('json');
+  if (!Array.isArray(j.features)) throw new Error('unexpected reply');
+  fmtOf[u] = 'json';
+  return j.features.map(f => ({type:'Feature', properties: f.attributes || {}, geometry: f.geometry && f.geometry.rings ? {type:'Polygon', coordinates: f.geometry.rings} : null})).filter(f => f.geometry);
 }
 let arcCtl;
 async function loadArcParcels() {
@@ -216,11 +233,7 @@ async function loadArcParcels() {
   const q = new URLSearchParams({where:'1=1', geometry:[b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].join(','),
     geometryType:'esriGeometryEnvelope', inSR:'4326', spatialRel:'esriSpatialRelIntersects', outFields:'*', outSR:'4326', f:'geojson', resultRecordCount:'2000'});
   arcCtl?.abort(); arcCtl = new AbortController(); const signal = arcCtl.signal;
-  const results = await Promise.allSettled(urls.map(async u => {
-    const j = await (await fetch(`${u}/query?${q}`, {signal})).json();
-    if (j.error) throw new Error(j.error.message);
-    return j.features || [];
-  }));
+  const results = await Promise.allSettled(urls.map(u => arcQuery(u, new URLSearchParams(q), signal)));
   if (signal.aborted) return;
   if (parcelUrl()) { const r0 = results[0]; nysStatus = r0.status === 'fulfilled' ? `connected (${r0.value.length} parcels here)` : 'not reachable: ' + r0.reason.message; renderStatus(); }
   map.getSource('arcParcels').setData({type:'FeatureCollection', features: results.flatMap(r => r.status === 'fulfilled' ? r.value : [])});
@@ -335,8 +348,8 @@ async function identify(e) {
     const q = new URLSearchParams({geometry:`${ll.lng},${ll.lat}`, geometryType:'esriGeometryPoint', inSR:'4326', spatialRel:'esriSpatialRelIntersects', outFields:'*', outSR:'4326', f:'geojson'});
     for (const u of [parcelUrl(), ...countyUrls()].filter(Boolean)) {
       try {
-        const j = await (await fetch(`${u}/query?${q}`)).json();
-        if (j.features?.[0]) { parcel = {props: j.features[0].properties, geom: j.features[0].geometry}; break; }
+        const fs = await arcQuery(u, new URLSearchParams(q));
+        if (fs[0]) { parcel = {props: fs[0].properties, geom: fs[0].geometry}; break; }
       } catch {}
     }
   }
