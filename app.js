@@ -121,7 +121,14 @@ $('ovPublic').onchange = e => { prefs.pub = e.target.checked; applyLayers(); };
 $('ovDec').checked = prefs.dec; $('ovCov').checked = prefs.cov;
 $('ovDec').onchange = e => { prefs.dec = e.target.checked; applyLayers(); };
 $('ovCov').onchange = e => { prefs.cov = e.target.checked; applyLayers(); if (prefs.cov) map.getZoom() > 11 && map.easeTo({zoom: 8}); };
-$('ovParcels').onchange = e => { prefs.par = e.target.checked; applyLayers(); loadArcParcels(); };
+function setLines(on) {
+  prefs.par = on; $('ovParcels').checked = on; $('btnLines').setAttribute('aria-pressed', on);
+  applyLayers(); loadArcParcels();
+  toast(on ? 'Property lines on' : 'Property lines off · tap a property to outline it');
+}
+$('ovParcels').onchange = e => setLines(e.target.checked);
+$('btnLines').onclick = () => setLines(!prefs.par);
+$('btnLines').setAttribute('aria-pressed', prefs.par);
 $('ovHill').onchange = e => { prefs.hill = e.target.checked; applyLayers(); };
 $('ovContour').onchange = e => { prefs.con = e.target.checked; applyLayers(); };
 $('exag').oninput = e => { prefs.ex = +e.target.value; $('exOut').textContent = prefs.ex.toFixed(1) + '×'; applyLayers(); };
@@ -179,7 +186,7 @@ function setupParcels() {
 const COUNTY_SERVICES = [
   {name:'Saratoga County', url:'https://spatialags.vhb.com/arcgis/rest/services/29820_Saratoga/NY_County_Saratoga/MapServer', status:'Connecting…'}
 ];
-const APP_VERSION = 8;
+const APP_VERSION = 9;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.layer}`);
 function renderStatus() {
@@ -253,13 +260,20 @@ let arcCtl;
 async function loadArcParcels() {
   const qc = COUNTY_SERVICES.filter(c => c.mode === 'query');
   const urls = [parcelUrl(), ...qc.map(c => `${c.url}/${c.layer}`)].filter(Boolean);
-  if (!urls.length || !prefs.par) return;
-  if (map.getZoom() < 14) { map.getSource('arcParcels').setData({type:'FeatureCollection', features:[]}); return; }
+  if (!urls.length) return;
+  if (!prefs.par || map.getZoom() < 14) { map.getSource('arcParcels').setData({type:'FeatureCollection', features:[]}); return; }
   const b = map.getBounds();
   const q = new URLSearchParams({where:'1=1', geometry:[b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].join(','),
     geometryType:'esriGeometryEnvelope', inSR:'4326', spatialRel:'esriSpatialRelIntersects', outFields:'*', outSR:'4326', f:'geojson'});
   arcCtl?.abort(); arcCtl = new AbortController(); const signal = arcCtl.signal;
-  const results = await Promise.allSettled(urls.map(u => arcQuery(u, new URLSearchParams(q), signal)));
+  // Some older county servers ignore the short "x1,y1,x2,y2" box; if one returns nothing, ask again with a full box description.
+  const q2 = new URLSearchParams(q);
+  q2.set('geometry', JSON.stringify({xmin: b.getWest(), ymin: b.getSouth(), xmax: b.getEast(), ymax: b.getNorth(), spatialReference: {wkid: 4326}}));
+  const results = await Promise.allSettled(urls.map(async u => {
+    let f = await arcQuery(u, new URLSearchParams(q), signal);
+    if (!f.length && u !== parcelUrl()) f = await arcQuery(u, new URLSearchParams(q2), signal);
+    return f;
+  }));
   if (signal.aborted) return;
   const off = parcelUrl() ? 1 : 0;
   qc.forEach((c, k) => {
@@ -378,7 +392,7 @@ async function identify(e) {
   // private parcel
   const rendered = map.queryRenderedFeatures(e.point, {layers: ['rg-fill','arc-fill'].filter(l => map.getLayer(l))});
   let parcel = rendered[0] ? {props: rendered[0].properties, geom: rendered[0].geometry} : null;
-  if (!parcel && prefs.par) {
+  if (!parcel) {
     const q = new URLSearchParams({geometry:`${ll.lng},${ll.lat}`, geometryType:'esriGeometryPoint', inSR:'4326', spatialRel:'esriSpatialRelIntersects', outFields:'*', outSR:'4326', f:'geojson'});
     for (const u of [parcelUrl(), ...countyUrls()].filter(Boolean)) {
       try {
@@ -386,13 +400,13 @@ async function identify(e) {
         if (fs[0]) {
           parcel = {props: fs[0].properties, geom: fs[0].geometry};
           const c = COUNTY_SERVICES.find(c => c.mode === 'query' && u === `${c.url}/${c.layer}`);
-          if (c && c.lastCount === 0) countyRaster(c, c.i, c.L, c.j, 'lines came back empty');
+          if (c && c.lastCount === 0 && prefs.par) countyRaster(c, c.i, c.L, c.j, 'lines came back empty');
           break;
         }
       } catch {}
     }
   }
-  if (!parcel && prefs.par) {
+  if (!parcel) {
     for (const c of COUNTY_SERVICES.filter(c => c.mode === 'raster')) {
       try {
         const bb = map.getBounds(), cv = map.getCanvas();
