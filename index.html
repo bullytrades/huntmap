@@ -13,7 +13,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Ridgeline">
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=13">
+<link rel="stylesheet" href="style.css?v=14">
 </head>
 <body>
 <div id="map"></div>
@@ -37,10 +37,13 @@
     <svg viewBox="0 0 24 24"><path d="M12 22s7-7.2 7-12a7 7 0 1 0-14 0c0 4.8 7 12 7 12Z"/><path d="M12 7v6M9 10h6"/></svg><span>Pin</span></button>
   <button id="btnList" class="tool" title="My waypoints">
     <svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg><span>Pins</span></button>
+  <button id="btnOff" class="tool" title="Save maps for no service">
+    <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"/></svg><span>Offline</span></button>
   <button id="btnLocate" class="tool" title="My location">
     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span>GPS</span></button>
 </nav>
 
+<div id="offBadge" class="offbadge" hidden>No service · using saved maps</div>
 <div id="addHint" class="hint" hidden>Tap the map to drop a pin · <button id="cancelAdd">Cancel</button></div>
 <button id="windBtn" class="windbtn" title="Wind"><span id="windArrow" class="warrow"><svg viewBox="0 0 24 24"><path d="M12 2l6 18-6-4-6 4z" fill="currentColor"/></svg></span><span id="windTxt">Wind…</span></button>
 <div id="coords" class="coords"></div>
@@ -53,6 +56,7 @@
     <label><input type="radio" name="base" value="hybrid" checked><span>Hybrid</span></label>
     <label><input type="radio" name="base" value="satellite"><span>Satellite</span></label>
     <label><input type="radio" name="base" value="topo"><span>Topo</span></label>
+    <label><input type="radio" name="base" value="usgs"><span>USGS</span></label>
   </div>
   <h3>Overlays</h3>
   <label class="row"><input type="checkbox" id="ovPublic" checked><span class="sw pub"></span>Public land (PAD‑US)</label>
@@ -83,6 +87,20 @@
   <p id="parcelMsg" class="note"></p>
   <h3>Data connections</h3>
   <ul id="srcStatus" class="note status"></ul>
+</aside>
+
+<!-- Offline areas -->
+<aside id="panelOff" class="panel" hidden>
+  <div class="phead"><h2>Offline maps</h2><button class="x" data-close>&times;</button></div>
+  <p class="note">Save your hunting area on Wi‑Fi. With no service it still shows aerial imagery, property lines and owners, state land, 3D terrain, contours, and the saved wind forecast.</p>
+  <p id="offEst" class="note"></p>
+  <input id="offName" type="text" maxlength="40" placeholder="Name this area (e.g. Burgoyne Rd farm)">
+  <div class="btnrow"><button id="offSave" class="primary">Save this area</button></div>
+  <div id="offProg" hidden><div class="bar"><span id="offBar"></span></div><p id="offMsg" class="note"></p><button id="offCancel">Cancel</button></div>
+  <h3>Saved areas</h3>
+  <ul id="offList" class="offlist"></ul>
+  <p id="offUse" class="note"></p>
+  <p class="note">Offline imagery comes from USGS (free government aerial photos). It is slightly less sharp than the online satellite map.</p>
 </aside>
 
 <!-- Wind -->
@@ -137,6 +155,6 @@
 
 <script src="vendor/maplibre-gl.js"></script>
 <script src="vendor/maplibre-contour.min.js"></script>
-<script src="app.js?v=13"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>

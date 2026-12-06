@@ -5,6 +5,8 @@ const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
 const TERRARIUM = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
 const PADUS = 'https://apps.fs.usda.gov/arcx/rest/services/EDW/EDW_PADUS_01/MapServer';
 const FT = 3.28084;
+const USGS_IMG = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
+let offline = !navigator.onLine;
 // New York State: free tax parcels (counties that allow public sharing) and DEC state lands
 const NYS_PARCELS = 'https://gisservices.its.ny.gov/arcgis/rest/services/NYS_Tax_Parcels_Public/MapServer';
 const NYS_DEC = 'https://gisservices.dec.ny.gov/arcgis/rest/services/reference/MapServer';
@@ -45,6 +47,7 @@ const map = new maplibregl.Map({
     version: 8,
     glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
     sources: {
+      usgs: raster([USGS_IMG], 'Imagery: USGS The National Map', 16),
       sat: raster([ESRI + 'World_Imagery/MapServer/tile/{z}/{y}/{x}'], 'Imagery © Esri, Maxar, Earthstar Geographics'),
       topo: raster([ESRI + 'World_Topo_Map/MapServer/tile/{z}/{y}/{x}'], 'Topo © Esri, USGS'),
       places: raster([ESRI + 'Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'], ''),
@@ -60,9 +63,11 @@ const map = new maplibregl.Map({
         thresholds: {10:[200,1000], 12:[100,500], 13:[40,200], 14:[20,100], 15:[10,50]}})]},
       arcParcels: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
       hi: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
+      offAreas: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
       scent: {type:'geojson', data:{type:'FeatureCollection', features:[]}}
     },
     layers: [
+      {id:'usgs', type:'raster', source:'usgs', layout:{visibility:'none'}},
       {id:'sat', type:'raster', source:'sat'},
       {id:'topo', type:'raster', source:'topo', layout:{visibility:'none'}},
       {id:'hill', type:'hillshade', source:'hill', layout:{visibility:'none'},
@@ -81,6 +86,7 @@ const map = new maplibregl.Map({
       {id:'arc-line', type:'line', source:'arcParcels', paint:{'line-color':'#ffd23f', 'line-width':['interpolate',['linear'],['zoom'],13,0.6,17,2]}},
       {id:'scent-fill', type:'fill', source:'scent', paint:{'fill-color':['case',['get','ok'],'#ffb347','#ff4d4d'], 'fill-opacity':0.28}},
       {id:'scent-line', type:'line', source:'scent', paint:{'line-color':['case',['get','ok'],'#ffb347','#ff4d4d'], 'line-width':1.5, 'line-dasharray':[2,2]}},
+      {id:'off-line', type:'line', source:'offAreas', paint:{'line-color':'#7fd3ff', 'line-width':2, 'line-dasharray':[3,2], 'line-opacity':0.8}},
       {id:'hi-fill', type:'fill', source:'hi', paint:{'fill-color':'#ff6a13', 'fill-opacity':0.18}},
       {id:'hi-line', type:'line', source:'hi', paint:{'line-color':'#ff6a13', 'line-width':3}}
     ]
@@ -98,7 +104,7 @@ map.on('mousemove', e => showCoords(e.lngLat));
 map.on('move', () => { if (!matchMedia('(hover:hover)').matches) showCoords(map.getCenter()); });
 
 /* ---------- panels ---------- */
-const panels = {layers: $('panelLayers'), list: $('panelList'), wind: $('panelWind')};
+const panels = {layers: $('panelLayers'), list: $('panelList'), wind: $('panelWind'), off: $('panelOff')};
 const openPanel = name => Object.entries(panels).forEach(([k, p]) => p.hidden = k !== name ? true : !p.hidden);
 $('btnLayers').onclick = () => openPanel('layers');
 $('btnList').onclick = () => { renderList(); openPanel('list'); };
@@ -108,8 +114,9 @@ document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.close
 const vis = (id, on) => map.getLayer(id) && map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
 const prefs = Object.assign({base:'hybrid', pub:true, dec:true, cov:false, par:true, hill:false, con:false, scent:true, ex:1.5}, store.get('prefs', {}));
 function applyLayers() {
-  vis('sat', prefs.base !== 'topo'); vis('topo', prefs.base === 'topo');
-  vis('roads', prefs.base === 'hybrid'); vis('places', prefs.base === 'hybrid');
+  const base = offline ? 'usgs' : prefs.base;  // with no service, use the imagery saved for offline
+  vis('usgs', base === 'usgs'); vis('sat', base === 'hybrid' || base === 'satellite'); vis('topo', base === 'topo');
+  vis('roads', base === 'hybrid'); vis('places', base === 'hybrid');
   vis('padus', prefs.pub); vis('dec', prefs.dec); vis('nyscov', prefs.cov); vis('hill', prefs.hill);
   vis('contour-line', prefs.con); vis('contour-label', prefs.con);
   ['arc-fill','arc-line','rg-fill','rg-line','cty0'].forEach(l => vis(l, prefs.par));
@@ -191,7 +198,7 @@ function setupParcels() {
 const COUNTY_SERVICES = [
   {name:'Saratoga County', url:'https://spatialags.vhb.com/arcgis/rest/services/29820_Saratoga/NY_County_Saratoga/MapServer', status:'Connecting…'}
 ];
-const APP_VERSION = 13;
+const APP_VERSION = 14;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.qlayer}`);
 function renderStatus() {
@@ -281,12 +288,13 @@ let arcCtl;
 async function loadArcParcels() {
   const qc = COUNTY_SERVICES.filter(c => c.mode === 'query');
   const urls = [parcelUrl(), ...qc.map(c => `${c.url}/${c.qlayer}`)].filter(Boolean);
-  if (!urls.length) return;
+  if (!urls.length && !savedParcels.length) return;
   if (!prefs.par || map.getZoom() < 14) { map.getSource('arcParcels').setData({type:'FeatureCollection', features:[]}); return; }
   const b = map.getBounds();
   const q = new URLSearchParams({where:'1=1', geometry:[b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].join(','),
     geometryType:'esriGeometryEnvelope', inSR:'4326', spatialRel:'esriSpatialRelIntersects', outFields:'*', outSR:'4326', f:'geojson'});
   arcCtl?.abort(); arcCtl = new AbortController(); const signal = arcCtl.signal;
+  if (offline) { map.getSource('arcParcels').setData({type:'FeatureCollection', features: savedParcels.filter(f => bboxHit(f, b))}); return; }
   // Some older county servers ignore the short "x1,y1,x2,y2" box; if one returns nothing, ask again with a full box description.
   const q2 = new URLSearchParams(q);
   q2.set('geometry', JSON.stringify({xmin: b.getWest(), ymin: b.getSouth(), xmax: b.getEast(), ymax: b.getNorth(), spatialReference: {wkid: 4326}}));
@@ -305,7 +313,9 @@ async function loadArcParcels() {
   });
   renderStatus();
   if (parcelUrl()) { const r0 = results[0]; nysStatus = r0.status === 'fulfilled' ? `connected (${r0.value.length} parcels here)` : 'not reachable: ' + r0.reason.message; renderStatus(); }
-  map.getSource('arcParcels').setData({type:'FeatureCollection', features: results.flatMap(r => r.status === 'fulfilled' ? r.value : [])});
+  let feats = results.flatMap(r => r.status === 'fulfilled' ? r.value : []);
+  if (!feats.length && savedParcels.length) feats = savedParcels.filter(f => bboxHit(f, b));
+  map.getSource('arcParcels').setData({type:'FeatureCollection', features: feats});
   const err = results.find((r, i) => r.status === 'rejected' && urls[i] === parcelUrl() && r.reason.name !== 'AbortError');
   if (err && pcfg.src !== 'nys') toast('Parcel layer error: ' + err.reason.message);
 }
@@ -535,21 +545,32 @@ async function fetchWind(force) {
   try {
     const q = new URLSearchParams({latitude: c.lat.toFixed(3), longitude: c.lng.toFixed(3), current: 'wind_speed_10m,wind_direction_10m,wind_gusts_10m,temperature_2m',
       hourly: 'wind_speed_10m,wind_direction_10m,wind_gusts_10m', wind_speed_unit: 'mph', temperature_unit: 'fahrenheit', timezone: 'auto', forecast_hours: '13'});
+    if (offline) throw new Error('offline');
     const j = await (await fetch(`https://api.open-meteo.com/v1/forecast?${q}`)).json();
     if (!j.current) throw new Error(j.reason || 'no data');
     Object.assign(wind, {deg: j.current.wind_direction_10m, mph: Math.round(j.current.wind_speed_10m), gust: Math.round(j.current.wind_gusts_10m),
       temp: Math.round(j.current.temperature_2m), at: Date.now(), where: {lng: c.lng, lat: c.lat}});
     wind.dir = dirOf(wind.deg);
     wind.hours = (j.hourly?.time || []).map((t, k) => ({t, deg: j.hourly.wind_direction_10m[k], mph: Math.round(j.hourly.wind_speed_10m[k]), gust: Math.round(j.hourly.wind_gusts_10m[k])})).slice(1, 13);
+    wind.saved = false;
     renderWind(); drawMarkers(); renderList();
-  } catch (e) { $('windTxt').textContent = 'Wind unavailable'; }
+  } catch (e) {
+    // no service: fall back to the forecast saved with an offline area
+    const sv = store.get('windSaved', null), now = Date.now();
+    const hrs = (sv?.hours || []).filter(h => new Date(h.t).getTime() > now - 3600e3);
+    if (hrs.length) {
+      const h0 = hrs[0];
+      Object.assign(wind, {deg: h0.deg, dir: dirOf(h0.deg), mph: h0.mph, gust: h0.gust, temp: null, at: sv.at, saved: true, hours: hrs.slice(1, 13)});
+      renderWind(); drawMarkers(); renderList();
+    } else $('windTxt').textContent = 'Wind unavailable';
+  }
 }
 function distM(a, b) { const R = 6371e3, r = Math.PI / 180, x = (b.lng - a.lng) * r * Math.cos((a.lat + b.lat) / 2 * r), y = (b.lat - a.lat) * r; return Math.hypot(x, y) * R; }
 const arrow = (deg, size = 22) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" style="transform:rotate(${(deg + 180) % 360}deg)"><path d="M12 2l6 18-6-4-6 4z" fill="currentColor"/></svg>`;
 function renderWind() {
   if (wind.deg == null) return;
   $('windArrow').style.transform = `rotate(${(wind.deg + 180 - map.getBearing()) % 360}deg)`;
-  $('windTxt').textContent = `${wind.dir} ${wind.mph} mph`;
+  $('windTxt').textContent = `${wind.dir} ${wind.mph} mph${wind.saved ? ' (saved)' : ''}`;
   $('windNow').innerHTML = `<div class="wbig"><span class="warr">${arrow(wind.deg, 54)}</span><div><b>${esc(wind.dir)} ${wind.mph} mph</b><small>from ${Math.round(wind.deg)}° · gusts ${wind.gust} mph${wind.temp != null ? ' · ' + wind.temp + '°F' : ''}</small></div></div>
     <p class="note">Arrow shows where the wind (and your scent) is blowing <b>to</b>.</p>`;
   const stands = wps.filter(isStand);
@@ -558,7 +579,9 @@ function renderWind() {
     [['Hunt these now', good, 'good'], ['Avoid on this wind', bad, 'bad'], ['No good winds set', unset, '']].filter(g => g[1].length)
       .map(([h, list, cls]) => `<h3>${h}</h3><ul class="wlist">${list.map(w => `<li><button type="button" data-id="${esc(w.id)}"><span class="wtag ${cls}">${esc((w.winds || []).join(' ') || 'set winds')}</span>${esc(w.name)}</button></li>`).join('')}</ul>`).join('');
   $('windHours').innerHTML = wind.hours.map(h => `<li><span>${new Date(h.t).toLocaleTimeString([], {hour: 'numeric'})}</span><span class="warr">${arrow(h.deg, 18)}</span><b>${dirOf(h.deg)}</b><span>${h.mph} mph</span><small>gust ${h.gust}</small></li>`).join('');
-  $('windAge').textContent = `Wind at map center · updated ${new Date(wind.at).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})} · Open-Meteo`;
+  $('windAge').textContent = wind.saved
+    ? `No service: showing the forecast saved ${new Date(wind.at).toLocaleString([], {weekday: 'short', hour: 'numeric', minute: '2-digit'})}. Real wind may differ.`
+    : `Wind at map center · updated ${new Date(wind.at).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})} · Open-Meteo`;
 }
 $('windStands').onclick = e => {
   const b = e.target.closest('button[data-id]'); if (!b) return;
@@ -744,7 +767,9 @@ async function searchOwners(q) {
       return (await arcQuery(u, ps)).map(f => ({props: f.properties, geom: f.geometry, src: 'NY State parcels'}));
     })());
   }
-  const out = (await Promise.allSettled(jobs)).flatMap(r => r.status === 'fulfilled' ? r.value : []);
+  const settled = await Promise.allSettled(jobs);
+  let out = offline ? [] : settled.flatMap(r => r.status === 'fulfilled' ? r.value : []);
+  if (!out.length) out = savedParcels.map(f => ({props: f.properties, geom: f.geometry, src: 'saved offline area'}));
   const seen = new Set();
   return out.filter(r => r.geom && matchesAll(ownerOf(r.props) || Object.values(r.props).join(' '), ws))
     .filter(r => { const k = ownerOf(r.props) + '|' + JSON.stringify(r.geom.coordinates[0][0]); return !seen.has(k) && seen.add(k); })
@@ -795,12 +820,159 @@ $('searchForm').onsubmit = async e => {
 $('searchInput').addEventListener('input', () => { if (!$('searchInput').value) $('results').hidden = true; });
 map.on('click', () => { $('results').hidden = true; });
 
+/* ---------- offline areas ---------- */
+// Each saved area is its own cache ("ridgeline-off-<id>"); sw.js serves map tiles from these caches with no service.
+const OFF_ZOOM = {img: [10, 16], dem: [10, 15], dec: [11, 15]};
+const MAX_TILES = 9000;
+let savedParcels = [];
+let offAreas = store.get('offAreas', []);
+const MERC = 20037508.342789244;
+const tileRange = (b, z) => {
+  const n = 2 ** z, x = lng => Math.floor((lng + 180) / 360 * n), y = lat => { const r = lat * Math.PI / 180; return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n); };
+  return {x0: x(b.w), x1: x(b.e), y0: y(b.n), y1: y(b.s)};
+};
+function* tilesIn(b, [z0, z1]) { for (let z = z0; z <= z1; z++) { const r = tileRange(b, z); for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) yield [z, x, y]; } }
+const countTiles = (b, zr) => { let n = 0; for (let z = zr[0]; z <= zr[1]; z++) { const r = tileRange(b, z); n += (r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1); } return n; };
+const bbox3857 = (z, x, y) => { const sz = 2 * MERC / 2 ** z, minx = -MERC + x * sz, maxy = MERC - y * sz; return [minx, maxy - sz, minx + sz, maxy].join(','); };
+const fill = (t, z, x, y) => t.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+const bboxHit = (f, b) => { const c = f.bbox; return c && !(c[2] < b.getWest() || c[0] > b.getEast() || c[3] < b.getSouth() || c[1] > b.getNorth()); };
+// cache key: round the box numbers so our copy matches the map's own request
+const normKey = u => u.replace(/([?&]bbox=)([^&]+)/, (m, k, v) => k + decodeURIComponent(v).split(',').map(n => Math.round(+n)).join(','));
+const mb = n => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
+function viewArea() {
+  const b = map.getBounds(), pad = 0.05, w = b.getEast() - b.getWest(), h = b.getNorth() - b.getSouth();
+  return {w: b.getWest() - w * pad, e: b.getEast() + w * pad, s: b.getSouth() - h * pad, n: b.getNorth() + h * pad};
+}
+function offPlan(b) {
+  const urls = [];
+  for (const [z, x, y] of tilesIn(b, OFF_ZOOM.img)) urls.push(fill(USGS_IMG, z, x, y));
+  for (const [z, x, y] of tilesIn(b, OFF_ZOOM.dem)) urls.push(fill(TERRARIUM, z, x, y));
+  for (const [z, x, y] of tilesIn(b, OFF_ZOOM.dec)) urls.push(exportUrl(NYS_DEC, 'show:2').replace('{bbox-epsg-3857}', bbox3857(z, x, y)));
+  urls.push('https://demotiles.maplibre.org/font/Open%20Sans%20Semibold/0-255.pbf');
+  return urls;
+}
+function estimate() {
+  const b = viewArea(), n = countTiles(b, OFF_ZOOM.img) + countTiles(b, OFF_ZOOM.dem) + countTiles(b, OFF_ZOOM.dec);
+  const miles = ((b.e - b.w) * 69 * Math.cos((b.n + b.s) / 2 * Math.PI / 180)) * ((b.n - b.s) * 69);
+  return {b, n, miles, bytes: n * 28000};
+}
+function renderOff() {
+  const est = estimate(), tooBig = est.n > MAX_TILES, tooSmall = map.getZoom() < 9.5;
+  $('offEst').innerHTML = tooSmall || tooBig
+    ? `<b>Zoom in closer.</b> This view is too big to save (about ${Math.round(est.miles).toLocaleString()} sq mi). Save up to about 25 sq mi at a time.`
+    : `This view: about <b>${est.miles.toFixed(1)} sq mi</b>, roughly <b>${mb(est.bytes)}</b> (${est.n.toLocaleString()} map pieces).`;
+  $('offSave').disabled = tooBig || tooSmall || !!offJob;
+  $('offList').innerHTML = offAreas.length ? offAreas.map(a => `<li><div><b>${esc(a.name)}</b><small>${new Date(a.created).toLocaleDateString()} · ${mb(a.bytes || 0)} · ${(a.parcels || 0).toLocaleString()} properties${a.failed ? ` · ${a.failed} pieces missing` : ''}</small></div>
+      <button type="button" data-go="${esc(a.id)}">Go</button><button type="button" class="danger" data-del="${esc(a.id)}">Delete</button></li>`).join('')
+    : '<li class="note">No saved areas yet.</li>';
+  map.getSource('offAreas')?.setData({type:'FeatureCollection', features: offAreas.map(a => ({type:'Feature', properties:{}, geometry:{type:'Polygon', coordinates:[[[a.b.w, a.b.s], [a.b.e, a.b.s], [a.b.e, a.b.n], [a.b.w, a.b.n], [a.b.w, a.b.s]]]}}))});
+  navigator.storage?.estimate?.().then(e => { $('offUse').textContent = `Phone storage used by this app: ${mb(e.usage || 0)}`; }).catch(() => {});
+}
+async function loadSavedParcels() {
+  const all = [];
+  for (const a of offAreas) {
+    try { const r = await caches.match(`https://ridgeline.offline/parcels/${a.id}.json`); if (r) all.push(...(await r.json())); } catch {}
+  }
+  savedParcels = all;
+}
+let offJob = null;
+async function saveArea() {
+  if (offJob || !('caches' in window)) return;
+  if (offline) return toast('Connect to Wi-Fi or service to save an area');
+  const est = estimate(); if (est.n > MAX_TILES) return;
+  const id = Date.now().toString(36), name = $('offName').value.trim() || `Area ${offAreas.length + 1}`, b = est.b;
+  const cache = await caches.open('ridgeline-off-' + id);
+  navigator.storage?.persist?.().catch(() => {});
+  offJob = {cancel: false}; const job = offJob;
+  const urls = offPlan(b);
+  const steps = urls.length + 3; let done = 0, bytes = 0, failed = 0;
+  const prog = msg => { $('offBar').style.width = (100 * done / steps).toFixed(1) + '%'; $('offMsg').textContent = msg || `Saving map… ${Math.round(100 * done / steps)}%`; };
+  $('offProg').hidden = false; $('offSave').disabled = true; prog();
+  // map pieces, 6 at a time
+  let k = 0;
+  const worker = async () => {
+    while (k < urls.length && !job.cancel) {
+      const u = urls[k++];
+      try {
+        const r = await fetch(u, {mode: 'cors'});
+        if (r.ok) { const blob = await r.clone().blob(); bytes += blob.size; await cache.put(normKey(u), r); } else failed++;
+      } catch { failed++; }
+      done++; if (done % 10 === 0) prog();
+    }
+  };
+  await Promise.all(Array.from({length: 6}, worker));
+  if (job.cancel) { await caches.delete('ridgeline-off-' + id); offJob = null; $('offProg').hidden = true; renderOff(); return toast('Download canceled'); }
+  // property lines + owners, in ~1 km squares so big counties don't cut the answer short
+  prog('Saving property lines and owners…');
+  const parcelUrls = [parcelUrl(), ...COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.qlayer}`)].filter(Boolean);
+  const feats = new Map(), step = 0.01;
+  for (let x = b.w; x < b.e && !job.cancel; x += step) for (let y = b.s; y < b.n && !job.cancel; y += step) {
+    for (const u of parcelUrls) {
+      const q = new URLSearchParams({where:'1=1', geometry: JSON.stringify({xmin: x, ymin: y, xmax: Math.min(x + step, b.e), ymax: Math.min(y + step, b.n), spatialReference: {wkid: 4326}}),
+        geometryType:'esriGeometryEnvelope', inSR:'4326', spatialRel:'esriSpatialRelIntersects', outFields:'*', outSR:'4326'});
+      try {
+        for (const f of await arcQuery(u, q)) {
+          const ring = f.geometry.coordinates[0] || []; if (!ring.length) continue;
+          const key = JSON.stringify(ring[0]) + ring.length;
+          if (!feats.has(key)) {
+            let w = 180, s2 = 90, e = -180, n = -90;
+            for (const poly of f.geometry.type === 'MultiPolygon' ? f.geometry.coordinates : [f.geometry.coordinates]) for (const [px, py] of poly[0]) { w = Math.min(w, px); e = Math.max(e, px); s2 = Math.min(s2, py); n = Math.max(n, py); }
+            feats.set(key, {...f, bbox: [w, s2, e, n]});
+          }
+        }
+      } catch {}
+    }
+  }
+  done++; prog();
+  const pBody = JSON.stringify([...feats.values()]); bytes += pBody.length;
+  await cache.put(`https://ridgeline.offline/parcels/${id}.json`, new Response(pBody, {headers: {'Content-Type': 'application/json'}}));
+  // 24-hour wind forecast for the area
+  prog('Saving wind forecast…');
+  try {
+    const q = new URLSearchParams({latitude: ((b.n + b.s) / 2).toFixed(3), longitude: ((b.e + b.w) / 2).toFixed(3), hourly: 'wind_speed_10m,wind_direction_10m,wind_gusts_10m', wind_speed_unit: 'mph', timezone: 'auto', forecast_hours: '48'});
+    const j = await (await fetch(`https://api.open-meteo.com/v1/forecast?${q}`)).json();
+    store.set('windSaved', {at: Date.now(), hours: j.hourly.time.map((t, i) => ({t, deg: j.hourly.wind_direction_10m[i], mph: Math.round(j.hourly.wind_speed_10m[i]), gust: Math.round(j.hourly.wind_gusts_10m[i])}))});
+  } catch {}
+  done = steps; prog('Saved');
+  offAreas.push({id, name, b, created: Date.now(), bytes, parcels: feats.size, failed});
+  store.set('offAreas', offAreas); await loadSavedParcels();
+  offJob = null; $('offName').value = ''; setTimeout(() => { $('offProg').hidden = true; }, 1200);
+  renderOff();
+  toast(`Saved “${name}” for offline use${failed ? ` (${failed} pieces couldn't be saved)` : ''}`);
+}
+async function deleteArea(id) {
+  await caches.delete('ridgeline-off-' + id).catch(() => {});
+  offAreas = offAreas.filter(a => a.id !== id); store.set('offAreas', offAreas);
+  await loadSavedParcels(); renderOff(); toast('Offline area deleted');
+}
+let delOffArmed = null;
+$('offList').onclick = e => {
+  const g = e.target.closest('[data-go]'), d = e.target.closest('[data-del]');
+  if (g) { const a = offAreas.find(x => x.id === g.dataset.go); if (a) { map.fitBounds([[a.b.w, a.b.s], [a.b.e, a.b.n]], {padding: 20}); if (matchMedia('(max-width:600px)').matches) panels.off.hidden = true; } }
+  if (d) {
+    if (delOffArmed !== d.dataset.del) { delOffArmed = d.dataset.del; d.textContent = 'Tap again'; setTimeout(() => { delOffArmed = null; renderOff(); }, 3000); return; }
+    delOffArmed = null; deleteArea(d.dataset.del);
+  }
+};
+$('btnOff').onclick = () => { renderOff(); openPanel('off'); };
+$('offSave').onclick = saveArea;
+$('offCancel').onclick = () => { if (offJob) offJob.cancel = true; };
+map.on('moveend', () => { if (!panels.off.hidden) renderOff(); });
+function setOffline(off) {
+  offline = off; $('offBadge').hidden = !off;
+  applyLayers(); loadArcParcels();
+  if (!off) fetchWind(true); else fetchWind(true);
+}
+window.addEventListener('online', () => setOffline(false));
+window.addEventListener('offline', () => setOffline(true));
+
 /* ---------- installable app ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 /* ---------- start ---------- */
 map.on('load', () => {
   setupParcels(); drawMarkers(); renderStatus(); fetchWind(true);
+  loadSavedParcels().then(() => { renderOff(); if (offline) setOffline(true); });
   countyReady = Promise.all(COUNTY_SERVICES.map(discoverCounty));
   if (store.get('3d', false)) set3d(true);
   if (!pcfg.src) toast('Tip: open Layers to connect parcel owner data');

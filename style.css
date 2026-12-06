@@ -134,3 +134,14 @@ h3{margin:18px 0 8px;font-size:13px;color:var(--mute);font-weight:600}
 #wpWinds input:checked+span{background:#2f9e55;border-color:#2f9e55;color:#03140a}
 #wpWinds input:focus-visible+span{outline:3px solid var(--orange)}
 .sw.sc{background:rgba(255,179,71,.35);border:2px dashed #ffb347}
+.offlist{list-style:none;margin:0;padding:0}
+.offlist li{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}
+.offlist li>div{flex:1}.offlist b{display:block}.offlist small{color:var(--mute)}
+.offlist button{min-height:40px;padding:8px 12px}
+#offName{margin:6px 0 8px}
+#offSave{width:100%}#offSave:disabled{opacity:.45;cursor:not-allowed}
+.bar{height:10px;background:#0e1712;border:1px solid var(--line);border-radius:999px;overflow:hidden;margin:12px 0 4px}
+.bar span{display:block;height:100%;width:0;background:var(--orange);transition:width .2s}
+.offbadge{position:fixed;z-index:6;left:50%;transform:translateX(-50%);top:calc(max(12px,env(safe-area-inset-top)) + 64px);background:#7fd3ff;color:#04121c;font-weight:700;font-size:14px;padding:6px 14px;border-radius:999px;white-space:nowrap}
+.seg{flex-wrap:wrap}.seg label{min-width:70px}
+@media(max-width:600px){.maplibregl-ctrl-zoom-in,.maplibregl-ctrl-zoom-out{display:none!important}}
