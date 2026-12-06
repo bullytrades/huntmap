@@ -186,11 +186,11 @@ function setupParcels() {
 const COUNTY_SERVICES = [
   {name:'Saratoga County', url:'https://spatialags.vhb.com/arcgis/rest/services/29820_Saratoga/NY_County_Saratoga/MapServer', status:'Connecting…'}
 ];
-const APP_VERSION = 10;
+const APP_VERSION = 11;
 let nysStatus = 'not checked yet (zoom in close)';
-const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.layer}`);
+const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.qlayer}`);
 function renderStatus() {
-  $('srcStatus').innerHTML = COUNTY_SERVICES.map(c => `<li><b>${esc(c.name)} parcels:</b> ${esc(c.status)}</li>`).join('') +
+  $('srcStatus').innerHTML = COUNTY_SERVICES.map(c => `<li><b>${esc(c.name)} parcels:</b> ${esc(c.status)}${c.qlayer != null ? ` · name search: layer ${c.qlayer}, fields ${esc((c.ownerFields || []).join(', ') || 'all')}` : ''}</li>`).join('') +
     `<li><b>NY State parcels:</b> ${esc(nysStatus)}</li><li>App version ${APP_VERSION}</li>`;
 }
 // Does an ArcGIS export image actually contain drawn lines? (A blank transparent PNG means "no".)
@@ -232,16 +232,28 @@ async function discoverCounty(c, i) {
     const L = layers.find(l => /tax.?parcel/i.test(l.name) && !bad.test(l.name)) || layers.find(l => /parcel/i.test(l.name) && !bad.test(l.name));
     if (!L) throw new Error('no parcel layer found (layers: ' + layers.map(l => l.name).slice(0, 8).join(', ') + ')');
     c.layer = L.id;
-    try {
-      const info = await (await fetch(`${c.url}/${L.id}?f=json`)).json();
-      c.ownerFields = (info.fields || []).filter(f => /owner|own_?n(a)?me|^own\d?$/i.test(f.name) && !/type|class|code|cd$|occ|flag/i.test(f.name) && /String/i.test(f.type)).map(f => f.name);
-    } catch {}
-    // Prefer bare shapes (we draw clean yellow lines, no labels); fall back to the county's image with labels turned off.
+    // "Parcels" is often a folder (group layer). Searching and line data must use the real polygon layer inside it.
+    const infoOf = async id => { try { return await (await fetch(`${c.url}/${id}?f=json`)).json(); } catch { return {}; } };
+    let Q = L, info = await infoOf(L.id);
+    const kids = id => layers.filter(x => x.parentLayerId === id || (layers.find(y => y.id === id)?.subLayerIds || []).includes(x.id));
+    let queue = kids(L.id), guard = 0;
+    while ((info.type === 'Group Layer' || (L.subLayerIds || []).length) && queue.length && guard++ < 30) {
+      const k = queue.shift();
+      if (bad.test(k.name)) continue;
+      const ki = await infoOf(k.id);
+      if (ki.type === 'Group Layer' || (k.subLayerIds || []).length) { queue.push(...kids(k.id)); continue; }
+      if (/Polygon/i.test(ki.geometryType || '')) { Q = k; info = ki; break; }
+    }
+    c.qlayer = Q.id; c.qname = Q.name;
+    c.ownerFields = (info.fields || []).filter(f => /owner|own_?n(a)?me|^own\d?$/i.test(f.name) && !/type|class|code|cd$|occ|flag/i.test(f.name) && /String/i.test(f.type)).map(f => f.name);
+    // Prefer bare shapes (we draw clean yellow lines, no labels); fall back to the county's image.
     const q = new URLSearchParams({where:'1=1', geometry:'-73.6,43.1,-73.599,43.101', geometryType:'esriGeometryEnvelope', inSR:'4326', outFields:'*', outSR:'4326'});
+    const q2 = new URLSearchParams(q); q2.set('geometry', JSON.stringify({xmin:-73.6, ymin:43.1, xmax:-73.599, ymax:43.101, spatialReference:{wkid:4326}}));
+    const layerUrl = `${c.url}/${Q.id}`;
     try {
-      await arcQuery(`${c.url}/${L.id}`, q);
-      c.mode = 'query'; c.L = L; c.j = j; c.i = i; c.fails = 0; c.status = `connected (“${L.name}”)`; loadArcParcels();
-    } catch (qe) { await countyRaster(c, i, L, j, qe.message); }
+      try { await arcQuery(layerUrl, q); } catch { await arcQuery(layerUrl, q2); }
+      c.mode = 'query'; c.L = L; c.j = j; c.i = i; c.fails = 0; c.status = `connected (“${Q.name}”)`; loadArcParcels();
+    } catch (qe) { await countyRaster(c, i, L, j, qe.message + ` [layer ${Q.id} “${Q.name}”]`); }
   } catch (e) { c.status = 'not reachable: ' + e.message; }
   renderStatus();
 }
@@ -263,7 +275,7 @@ async function arcQuery(u, params, signal) {
 let arcCtl;
 async function loadArcParcels() {
   const qc = COUNTY_SERVICES.filter(c => c.mode === 'query');
-  const urls = [parcelUrl(), ...qc.map(c => `${c.url}/${c.layer}`)].filter(Boolean);
+  const urls = [parcelUrl(), ...qc.map(c => `${c.url}/${c.qlayer}`)].filter(Boolean);
   if (!urls.length) return;
   if (!prefs.par || map.getZoom() < 14) { map.getSource('arcParcels').setData({type:'FeatureCollection', features:[]}); return; }
   const b = map.getBounds();
@@ -415,7 +427,7 @@ async function identify(e) {
         const fs = await arcQuery(u, new URLSearchParams(q));
         if (fs[0]) {
           parcel = {props: fs[0].properties, geom: fs[0].geometry};
-          const c = COUNTY_SERVICES.find(c => c.mode === 'query' && u === `${c.url}/${c.layer}`);
+          const c = COUNTY_SERVICES.find(c => c.mode === 'query' && u === `${c.url}/${c.qlayer}`);
           if (c && c.lastCount === 0 && prefs.par) countyRaster(c, c.i, c.L, c.j, 'lines came back empty');
           break;
         }
@@ -625,11 +637,19 @@ async function searchOwners(q) {
   // county servers (e.g. Saratoga): "find" works even where map queries are restricted
   for (const c of COUNTY_SERVICES.filter(c => c.layer != null)) {
     jobs.push((async () => {
-      const ps = new URLSearchParams({searchText: key, contains: 'true', layers: String(c.layer), sr: '4326', returnGeometry: 'true', f: 'json'});
-      if (c.ownerFields?.length) ps.set('searchFields', c.ownerFields.join(','));
-      const j = await (await fetch(`${c.url}/find?${ps}`)).json();
-      if (j.error) throw new Error(j.error.message);
-      return (j.results || []).map(r => ({props: r.attributes || {}, geom: esriToGeo(r.geometry), src: c.name}));
+      let res = [];
+      try {
+        const ps = new URLSearchParams({searchText: key, contains: 'true', layers: [...new Set([c.qlayer, c.layer])].join(','), sr: '4326', returnGeometry: 'true', f: 'json'});
+        if (c.ownerFields?.length) ps.set('searchFields', c.ownerFields.join(','));
+        const j = await (await fetch(`${c.url}/find?${ps}`)).json();
+        if (j.error) throw new Error(j.error.message);
+        res = (j.results || []).map(r => ({props: r.attributes || {}, geom: esriToGeo(r.geometry), src: c.name}));
+      } catch {}
+      if (!res.length && c.ownerFields?.length) {
+        const where = ws.map(w => '(' + c.ownerFields.map(f => sqlLike(w).replace('%F', f)).join(' OR ') + ')').join(' AND ');
+        try { res = (await arcQuery(`${c.url}/${c.qlayer}`, new URLSearchParams({where, outFields: '*', outSR: '4326', returnGeometry: 'true'}))).map(f => ({props: f.properties, geom: f.geometry, src: c.name})); } catch {}
+      }
+      return res;
     })());
   }
   // NYS free parcels / custom ArcGIS layer with a known owner field
