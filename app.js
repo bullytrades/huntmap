@@ -179,33 +179,42 @@ function setupParcels() {
 const COUNTY_SERVICES = [
   {name:'Saratoga County', url:'https://spatialags.vhb.com/arcgis/rest/services/29820_Saratoga/NY_County_Saratoga/MapServer', status:'Connecting…'}
 ];
-const APP_VERSION = 7;
+const APP_VERSION = 8;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.layer}`);
 function renderStatus() {
   $('srcStatus').innerHTML = COUNTY_SERVICES.map(c => `<li><b>${esc(c.name)} parcels:</b> ${esc(c.status)}</li>`).join('') +
     `<li><b>NY State parcels:</b> ${esc(nysStatus)}</li><li>App version ${APP_VERSION}</li>`;
 }
+// Does an ArcGIS export image actually contain drawn lines? (A blank transparent PNG means "no".)
+async function hasInk(url) {
+  try {
+    const bmp = await createImageBitmap(await (await fetch(url)).blob());
+    const cv = document.createElement('canvas'); cv.width = bmp.width; cv.height = bmp.height;
+    const cx = cv.getContext('2d'); cx.drawImage(bmp, 0, 0);
+    const d = cx.getImageData(0, 0, cv.width, cv.height).data;
+    let n = 0; for (let k = 3; k < d.length; k += 4) if (d[k] > 40 && ++n > 30) return true;
+  } catch {}
+  return false;
+}
 async function countyRaster(c, i, L, j, why) {
-      c.mode = 'raster';
-      // Try the county's picture restyled (yellow lines, no labels), then labels-off only, then as-is. Keep the first that renders.
-      const dyn = drawingInfo => '&dynamicLayers=' + encodeURIComponent(JSON.stringify([{id: L.id, source: {type:'mapLayer', mapLayerId: L.id}, drawingInfo}]));
-      const tries = [
-        ['no labels', dyn({showLabels: false})],
-        ['county style with labels', '']
-      ];
-      let tiles = exportUrl(c.url, 'show:' + L.id), how = tries[1][0];
-      for (const [label, extra] of tries) {
-        if (extra && !j.supportsDynamicLayers) continue;
-        try {
-          const test = await (await fetch(`${c.url}/export?bbox=-8190000,5325000,-8189000,5326000&bboxSR=3857&imageSR=3857&size=256,256&format=png32&transparent=true&f=json&layers=show:${L.id}${extra}`)).json();
-          if (test.href && !test.error) { tiles += extra; how = label; break; }
-        } catch {}
-      }
-      c.status = `connected, image mode: ${how} (“${L.name}”; shapes refused: ${why})`;
-      map.addSource('cty' + i, {type:'raster', tileSize:256, minzoom:13, attribution:c.name, tiles:[tiles]});
-      map.addLayer({id:'cty' + i, type:'raster', source:'cty' + i, layout:{visibility: prefs.par ? 'visible' : 'none'}}, 'arc-fill');
-      renderStatus();
+  if (c.mode === 'raster') return;
+  c.mode = 'raster'; c.status = 'switching to county map images…'; renderStatus();
+  // Hide the tax-map numbers but keep the county's own line style; check each option really draws something.
+  let renderer = null;
+  try { renderer = (await (await fetch(`${c.url}/${L.id}?f=json`)).json()).drawingInfo?.renderer || null; } catch {}
+  const dyn = di => '&dynamicLayers=' + encodeURIComponent(JSON.stringify([{id: L.id, source: {type:'mapLayer', mapLayerId: L.id}, drawingInfo: di}]));
+  const tries = [];
+  if (j.supportsDynamicLayers && renderer) tries.push(['no numbers', dyn({showLabels: false, renderer})]);
+  tries.push(['county style with numbers', '']);
+  // ~2 km test box over farmland near Schuylerville
+  const testUrl = extra => `${c.url}/export?bbox=-8194000,5325500,-8192000,5327500&bboxSR=3857&imageSR=3857&size=256,256&format=png32&transparent=true&f=image&layers=show:${L.id}${extra}`;
+  let extra = '', how = tries[tries.length - 1][0];
+  for (const [label, x] of tries) { if (await hasInk(testUrl(x))) { extra = x; how = label; break; } }
+  c.status = `connected, county map images: ${how} (“${L.name}”; line data refused: ${why})`;
+  map.addSource('cty' + i, {type:'raster', tileSize:256, minzoom:13, attribution:c.name, tiles:[exportUrl(c.url, 'show:' + L.id) + extra]});
+  map.addLayer({id:'cty' + i, type:'raster', source:'cty' + i, layout:{visibility: prefs.par ? 'visible' : 'none'}}, 'arc-fill');
+  renderStatus();
 }
 async function discoverCounty(c, i) {
   try {
@@ -255,7 +264,7 @@ async function loadArcParcels() {
   const off = parcelUrl() ? 1 : 0;
   qc.forEach((c, k) => {
     const r = results[off + k];
-    if (r.status === 'fulfilled') { c.fails = 0; c.status = `connected, clean lines (${r.value.length} parcels in view)`; }
+    if (r.status === 'fulfilled') { c.fails = 0; c.lastCount = r.value.length; c.status = `connected, clean lines (${r.value.length} parcels in view)`; }
     else if (r.reason.name !== 'AbortError' && ++c.fails >= 2) countyRaster(c, c.i, c.L, c.j, r.reason.message);
     else c.status = 'connected, last load failed: ' + r.reason.message;
   });
@@ -374,7 +383,12 @@ async function identify(e) {
     for (const u of [parcelUrl(), ...countyUrls()].filter(Boolean)) {
       try {
         const fs = await arcQuery(u, new URLSearchParams(q));
-        if (fs[0]) { parcel = {props: fs[0].properties, geom: fs[0].geometry}; break; }
+        if (fs[0]) {
+          parcel = {props: fs[0].properties, geom: fs[0].geometry};
+          const c = COUNTY_SERVICES.find(c => c.mode === 'query' && u === `${c.url}/${c.layer}`);
+          if (c && c.lastCount === 0) countyRaster(c, c.i, c.L, c.j, 'lines came back empty');
+          break;
+        }
       } catch {}
     }
   }
