@@ -119,7 +119,7 @@ function applyLayers() {
   vis('roads', base === 'hybrid'); vis('places', base === 'hybrid');
   vis('padus', prefs.pub); vis('dec', prefs.dec); vis('nyscov', prefs.cov); vis('hill', prefs.hill);
   vis('contour-line', prefs.con); vis('contour-label', prefs.con);
-  ['arc-fill','arc-line','rg-fill','rg-line','cty0'].forEach(l => vis(l, prefs.par));
+  ['arc-fill','arc-line','rg-fill','rg-line', ...COUNTY_SERVICES.map((c, i) => 'cty' + i)].forEach(l => vis(l, prefs.par));
   if (map.getTerrain()) map.setTerrain({source:'terrain', exaggeration: prefs.ex});
   store.set('prefs', prefs);
 }
@@ -196,9 +196,11 @@ function setupParcels() {
 }
 /* County parcel services that aren't in the free NYS layer. The browser finds the parcel layer on its own. */
 const COUNTY_SERVICES = [
-  {name:'Saratoga County', url:'https://spatialags.vhb.com/arcgis/rest/services/29820_Saratoga/NY_County_Saratoga/MapServer', status:'Connecting…'}
+  {name:'Saratoga County', url:'https://spatialags.vhb.com/arcgis/rest/services/29820_Saratoga/NY_County_Saratoga/MapServer', test:[-73.6, 43.1], status:'Connecting…'},
+  {name:'Washington County', url:'https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers2/MapServer',
+    alt:['https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers/MapServer'], test:[-73.43, 43.13], status:'Connecting…'}
 ];
-const APP_VERSION = 14;
+const APP_VERSION = 15;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.qlayer}`);
 function renderStatus() {
@@ -227,7 +229,8 @@ async function countyRaster(c, i, L, j, why) {
   if (j.supportsDynamicLayers && renderer) tries.push(['no numbers', dyn({showLabels: false, renderer})]);
   tries.push(['county style with numbers', '']);
   // ~2 km test box over farmland near Schuylerville
-  const testUrl = extra => `${c.url}/export?bbox=-8194000,5325500,-8192000,5327500&bboxSR=3857&imageSR=3857&size=256,256&format=png32&transparent=true&f=image&layers=show:${L.id}${extra}`;
+  const [tx, ty] = c.test, mx = tx * MERC / 180, my = Math.log(Math.tan((90 + ty) * Math.PI / 360)) * 6378137;
+  const testUrl = extra => `${c.url}/export?bbox=${Math.round(mx - 1000)},${Math.round(my - 1000)},${Math.round(mx + 1000)},${Math.round(my + 1000)}&bboxSR=3857&imageSR=3857&size=256,256&format=png32&transparent=true&f=image&layers=show:${L.id}${extra}`;
   let extra = '', how = tries[tries.length - 1][0];
   for (const [label, x] of tries) { if (await hasInk(testUrl(x))) { extra = x; how = label; break; } }
   c.status = `connected, county map images: ${how} (“${L.name}”; line data refused: ${why})`;
@@ -237,7 +240,13 @@ async function countyRaster(c, i, L, j, why) {
 }
 async function discoverCounty(c, i) {
   try {
-    const j = await (await fetch(`${c.url}?f=json`)).json();
+    // try the county's main address, then any backup addresses
+    let j = null, lastErr = null;
+    for (const u of [c.url, ...(c.alt || [])]) {
+      try { const r = await (await fetch(`${u}?f=json`)).json(); if (r.error) throw new Error(r.error.message); if (r.layers?.some(l => /parcel/i.test(l.name))) { c.url = u; j = r; break; } lastErr = new Error('no parcel layer'); }
+      catch (e) { lastErr = e; }
+    }
+    if (!j) throw lastErr || new Error('no response');
     if (j.error) throw new Error(j.error.message);
     const layers = j.layers || [];
     const bad = /label|anno|dimension|text|hook|lot.?line|centroid|point/i;
@@ -259,8 +268,9 @@ async function discoverCounty(c, i) {
     c.qlayer = Q.id; c.qname = Q.name;
     c.ownerFields = (info.fields || []).filter(f => /owner|own_?n(a)?me|^own\d?$/i.test(f.name) && !/type|class|code|cd$|occ|flag/i.test(f.name) && /String/i.test(f.type)).map(f => f.name);
     // Prefer bare shapes (we draw clean yellow lines, no labels); fall back to the county's image.
-    const q = new URLSearchParams({where:'1=1', geometry:'-73.6,43.1,-73.599,43.101', geometryType:'esriGeometryEnvelope', inSR:'4326', outFields:'*', outSR:'4326'});
-    const q2 = new URLSearchParams(q); q2.set('geometry', JSON.stringify({xmin:-73.6, ymin:43.1, xmax:-73.599, ymax:43.101, spatialReference:{wkid:4326}}));
+    const [tx, ty] = c.test;
+    const q = new URLSearchParams({where:'1=1', geometry:`${tx},${ty},${tx + 0.001},${ty + 0.001}`, geometryType:'esriGeometryEnvelope', inSR:'4326', outFields:'*', outSR:'4326'});
+    const q2 = new URLSearchParams(q); q2.set('geometry', JSON.stringify({xmin:tx, ymin:ty, xmax:tx + 0.001, ymax:ty + 0.001, spatialReference:{wkid:4326}}));
     const layerUrl = `${c.url}/${Q.id}`;
     try {
       try { await arcQuery(layerUrl, q); } catch { await arcQuery(layerUrl, q2); }
@@ -797,7 +807,7 @@ function showResults(owners, places) {
     return `<li><button type="button" data-o="${k}"><b>${esc(ownerOf(p) || 'Owner')}</b><small>${esc([where, ac ? (+ac).toFixed(1) + ' ac' : ''].filter(Boolean).join(' · '))}</small></button></li>`;
   }));
   if (places.length) rows.push('<li class="rh">Places</li>', ...places.map((pl, k) => `<li><button type="button" data-p="${k}"><b>${esc(pl.display_name.split(',')[0])}</b><small>${esc(pl.display_name.split(',').slice(1, 3).join(','))}</small></button></li>`));
-  if (!rows.length) rows.push('<li class="rh">No landowners or places found. Owner search covers Saratoga County and NY State parcel data.</li>');
+  if (!rows.length) rows.push('<li class="rh">No landowners or places found. Owner search covers Saratoga and Washington counties and NY State parcel data.</li>');
   $('results').innerHTML = rows.join(''); $('results').hidden = false;
   $('results').onclick = ev => {
     const bt = ev.target.closest('button'); if (!bt) return;

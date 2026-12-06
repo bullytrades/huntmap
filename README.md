@@ -16,7 +16,7 @@ Host it for your phone on GitHub Pages, Netlify or Cloudflare Pages (drag-and-dr
   Chautauqua, Cortland, Erie, Genesee, Greene, Hamilton, Lewis, Livingston and Montgomery. Turn on
   **NY counties with owner data** to see which counties are covered. For a county that isn't, use Regrid or that county's own GIS parcel layer.
 - **State land:** the NYS DEC Lands layer (State Forests, Wildlife Management Areas, Forest Preserve, Unique Areas) is on top of PAD-US.
-- **Saratoga and Washington counties** are not in the free state layer. Tapping land there shows the town and county, with
+- **Saratoga and Washington counties** connect straight to each county's own parcel server for property lines, owner names and owner search.
   buttons that open the county's free parcel map and property-records site so you can look up the owner. For owner names
   drawn right on the map, use a Regrid token.
 - The map opens on Saratoga and Washington counties.
