@@ -191,7 +191,7 @@ function setupParcels() {
 const COUNTY_SERVICES = [
   {name:'Saratoga County', url:'https://spatialags.vhb.com/arcgis/rest/services/29820_Saratoga/NY_County_Saratoga/MapServer', status:'Connecting…'}
 ];
-const APP_VERSION = 12;
+const APP_VERSION = 13;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.qlayer}`);
 function renderStatus() {
@@ -794,6 +794,9 @@ $('searchForm').onsubmit = async e => {
 };
 $('searchInput').addEventListener('input', () => { if (!$('searchInput').value) $('results').hidden = true; });
 map.on('click', () => { $('results').hidden = true; });
+
+/* ---------- installable app ---------- */
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 /* ---------- start ---------- */
 map.on('load', () => {
