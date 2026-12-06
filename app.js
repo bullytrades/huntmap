@@ -1,0 +1,515 @@
+{
+'use strict';
+/* ---------- constants ---------- */
+const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+const TERRARIUM = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+const PADUS = 'https://apps.fs.usda.gov/arcx/rest/services/EDW/EDW_PADUS_01/MapServer';
+const FT = 3.28084;
+// New York State: free tax parcels (counties that allow public sharing) and DEC state lands
+const NYS_PARCELS = 'https://gisservices.its.ny.gov/arcgis/rest/services/NYS_Tax_Parcels_Public/MapServer';
+const NYS_DEC = 'https://gisservices.dec.ny.gov/arcgis/rest/services/reference/MapServer';
+const exportUrl = (base, layers) => `${base}/export?bbox={bbox-epsg-3857}&bboxSR=3857&imageSR=3857&size=256,256&format=png32&transparent=true&dpi=96&f=image${layers ? '&layers=' + layers : ''}`;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('ridgeline.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('ridgeline.' + k, JSON.stringify(v)); } catch {} }
+};
+const toast = msg => { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2600); };
+
+/* ---------- waypoint types ---------- */
+const TYPES = [
+  {id:'stand',  label:'Tree stand', color:'#ff6a13', g:'<path d="M8 6v13M16 6v13M8 9h8M8 13h8M8 17h8M6 6h12"/>'},
+  {id:'blind',  label:'Ground blind', color:'#8d6e3f', g:'<path d="M5 18 12 7l7 11ZM10 18v-4h4v4"/>'},
+  {id:'camera', label:'Trail cam', color:'#3a7bd5', g:'<rect x="6" y="8" width="12" height="9" rx="1.5"/><circle cx="12" cy="12.5" r="2.5"/>'},
+  {id:'feeder', label:'Feeder / plot', color:'#4caf50', g:'<path d="M12 18V9M12 12c-3 0-4-2-4-4 2 0 4 1 4 4ZM12 14c3 0 4-2 4-4-2 0-4 1-4 4Z"/>'},
+  {id:'bed',    label:'Bedding', color:'#9c27b0', g:'<ellipse cx="12" cy="13" rx="6" ry="4"/>'},
+  {id:'sign',   label:'Scrape / rub', color:'#c62828', g:'<path d="M8 17 16 7M10 7l2 3M14 17l-2-3"/>'},
+  {id:'kill',   label:'Harvest', color:'#d4a017', g:'<path d="M12 6v12M6 12h12"/><circle cx="12" cy="12" r="4"/>'},
+  {id:'park',   label:'Parking', color:'#607d8b', g:'<path d="M9 18V7h4a3 3 0 0 1 0 6H9"/>'},
+  {id:'other',  label:'Other', color:'#e0e0e0', g:'<circle cx="12" cy="12" r="2.5"/>'}
+];
+const typeOf = id => TYPES.find(t => t.id === id) || TYPES[TYPES.length - 1];
+const pinSvg = t => `<svg viewBox="0 0 36 44"><path d="M18 43s15-14.6 15-25A15 15 0 0 0 3 18c0 10.4 15 25 15 25Z" fill="${t.color}" stroke="#fff" stroke-width="2"/><g transform="translate(6 6)" fill="none" stroke="${t.id==='other'?'#222':'#fff'}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${t.g}</g></svg>`;
+const iconSvg = t => `<svg viewBox="0 0 24 24" fill="none" stroke="${t.color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${t.g}</svg>`;
+
+/* ---------- map ---------- */
+const view = store.get('view', {center:[-73.6, 43.2], zoom:9.5}); // Saratoga & Washington counties
+const dem = new mlcontour.DemSource({url: TERRARIUM, encoding: 'terrarium', maxzoom: 13, worker: true});
+dem.setupMaplibre(maplibregl);
+const raster = (tiles, attribution, maxzoom = 19) => ({type:'raster', tiles, tileSize:256, maxzoom, attribution});
+
+const map = new maplibregl.Map({
+  container: 'map', center: view.center, zoom: view.zoom, maxPitch: 80, attributionControl: {compact: true},
+  style: {
+    version: 8,
+    glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
+    sources: {
+      sat: raster([ESRI + 'World_Imagery/MapServer/tile/{z}/{y}/{x}'], 'Imagery © Esri, Maxar, Earthstar Geographics'),
+      topo: raster([ESRI + 'World_Topo_Map/MapServer/tile/{z}/{y}/{x}'], 'Topo © Esri, USGS'),
+      places: raster([ESRI + 'Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'], ''),
+      roads: raster([ESRI + 'Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}'], ''),
+      padus: {type:'raster', tileSize:256, minzoom:6, attribution:'Public land: USGS PAD-US',
+        tiles:[PADUS + '/export?bbox={bbox-epsg-3857}&bboxSR=3857&imageSR=3857&size=256,256&format=png32&transparent=true&dpi=96&f=image']},
+      dec: {type:'raster', tileSize:256, minzoom:7, attribution:'State land: NYS DEC', tiles:[exportUrl(NYS_DEC, 'show:2')]},
+      nyscov: {type:'raster', tileSize:256, maxzoom:12, attribution:'Parcels: NYS ITS Geospatial Services', tiles:[exportUrl(NYS_PARCELS, 'show:0')]},
+      terrain: {type:'raster-dem', tiles:[TERRARIUM], encoding:'terrarium', tileSize:256, maxzoom:15, attribution:'Elevation: Mapzen/AWS Terrain Tiles'},
+      hill: {type:'raster-dem', tiles:[TERRARIUM], encoding:'terrarium', tileSize:256, maxzoom:15},
+      contours: {type:'vector', maxzoom:15, tiles:[dem.contourProtocolUrl({
+        multiplier: FT, contourLayer:'contours', elevationKey:'ele', levelKey:'level',
+        thresholds: {10:[200,1000], 12:[100,500], 13:[40,200], 14:[20,100], 15:[10,50]}})]},
+      arcParcels: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
+      hi: {type:'geojson', data:{type:'FeatureCollection', features:[]}}
+    },
+    layers: [
+      {id:'sat', type:'raster', source:'sat'},
+      {id:'topo', type:'raster', source:'topo', layout:{visibility:'none'}},
+      {id:'hill', type:'hillshade', source:'hill', layout:{visibility:'none'},
+        paint:{'hillshade-exaggeration':0.6, 'hillshade-shadow-color':'#1b1b1b', 'hillshade-highlight-color':'#ffffff'}},
+      {id:'padus', type:'raster', source:'padus', paint:{'raster-opacity':0.55}},
+      {id:'dec', type:'raster', source:'dec', paint:{'raster-opacity':0.6}},
+      {id:'nyscov', type:'raster', source:'nyscov', layout:{visibility:'none'}, paint:{'raster-opacity':0.45}},
+      {id:'contour-line', type:'line', source:'contours', 'source-layer':'contours', layout:{visibility:'none'},
+        paint:{'line-color':'#e6c78f', 'line-opacity':0.85, 'line-width':['match',['get','level'],1,1.6,0.7]}},
+      {id:'contour-label', type:'symbol', source:'contours', 'source-layer':'contours', filter:['>',['get','level'],0],
+        layout:{visibility:'none', 'symbol-placement':'line', 'text-size':11, 'text-field':['concat',['number-format',['get','ele'],{}],"'"], 'text-font':['Open Sans Semibold']},
+        paint:{'text-color':'#fff3d6', 'text-halo-color':'#3a2a10', 'text-halo-width':1.2}},
+      {id:'roads', type:'raster', source:'roads'},
+      {id:'places', type:'raster', source:'places'},
+      {id:'arc-fill', type:'fill', source:'arcParcels', paint:{'fill-color':'#ffd23f', 'fill-opacity':0.04}},
+      {id:'arc-line', type:'line', source:'arcParcels', paint:{'line-color':'#ffd23f', 'line-width':['interpolate',['linear'],['zoom'],13,0.6,17,2]}},
+      {id:'hi-fill', type:'fill', source:'hi', paint:{'fill-color':'#ff6a13', 'fill-opacity':0.18}},
+      {id:'hi-line', type:'line', source:'hi', paint:{'line-color':'#ff6a13', 'line-width':3}}
+    ]
+  }
+});
+map.addControl(new maplibregl.NavigationControl({visualizePitch: true}), 'bottom-right');
+map.addControl(new maplibregl.ScaleControl({unit: 'imperial'}), 'bottom-left');
+map.on('moveend', () => { const c = map.getCenter(); store.set('view', {center:[c.lng, c.lat], zoom:map.getZoom()}); });
+map.on('error', e => console.warn('map error', e && e.error && e.error.message));
+
+/* ---------- coordinate readout ---------- */
+const fmt = (lat, lng) => `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+const showCoords = ll => { $('coords').textContent = fmt(ll.lat, ll.lng); };
+map.on('mousemove', e => showCoords(e.lngLat));
+map.on('move', () => { if (!matchMedia('(hover:hover)').matches) showCoords(map.getCenter()); });
+
+/* ---------- panels ---------- */
+const panels = {layers: $('panelLayers'), list: $('panelList')};
+const openPanel = name => Object.entries(panels).forEach(([k, p]) => p.hidden = k !== name ? true : !p.hidden);
+$('btnLayers').onclick = () => openPanel('layers');
+$('btnList').onclick = () => { renderList(); openPanel('list'); };
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('.panel').hidden = true);
+
+/* ---------- layer toggles ---------- */
+const vis = (id, on) => map.getLayer(id) && map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+const prefs = Object.assign({base:'hybrid', pub:true, dec:true, cov:false, par:true, hill:false, con:false, ex:1.5}, store.get('prefs', {}));
+function applyLayers() {
+  vis('sat', prefs.base !== 'topo'); vis('topo', prefs.base === 'topo');
+  vis('roads', prefs.base === 'hybrid'); vis('places', prefs.base === 'hybrid');
+  vis('padus', prefs.pub); vis('dec', prefs.dec); vis('nyscov', prefs.cov); vis('hill', prefs.hill);
+  vis('contour-line', prefs.con); vis('contour-label', prefs.con);
+  ['arc-fill','arc-line','rg-fill','rg-line'].forEach(l => vis(l, prefs.par));
+  if (map.getTerrain()) map.setTerrain({source:'terrain', exaggeration: prefs.ex});
+  store.set('prefs', prefs);
+}
+document.querySelector(`input[name=base][value=${prefs.base}]`).checked = true;
+$('ovPublic').checked = prefs.pub; $('ovParcels').checked = prefs.par; $('ovHill').checked = prefs.hill; $('ovContour').checked = prefs.con;
+$('exag').value = prefs.ex; $('exOut').textContent = prefs.ex + '×';
+document.querySelectorAll('input[name=base]').forEach(r => r.onchange = () => { prefs.base = r.value; applyLayers(); });
+$('ovPublic').onchange = e => { prefs.pub = e.target.checked; applyLayers(); };
+$('ovDec').checked = prefs.dec; $('ovCov').checked = prefs.cov;
+$('ovDec').onchange = e => { prefs.dec = e.target.checked; applyLayers(); };
+$('ovCov').onchange = e => { prefs.cov = e.target.checked; applyLayers(); if (prefs.cov) map.getZoom() > 11 && map.easeTo({zoom: 8}); };
+$('ovParcels').onchange = e => { prefs.par = e.target.checked; applyLayers(); loadArcParcels(); };
+$('ovHill').onchange = e => { prefs.hill = e.target.checked; applyLayers(); };
+$('ovContour').onchange = e => { prefs.con = e.target.checked; applyLayers(); };
+$('exag').oninput = e => { prefs.ex = +e.target.value; $('exOut').textContent = prefs.ex.toFixed(1) + '×'; applyLayers(); };
+
+/* ---------- 3D ---------- */
+function set3d(on) {
+  $('btn3d').setAttribute('aria-pressed', on);
+  if (on) {
+    map.setTerrain({source:'terrain', exaggeration: prefs.ex});
+    if (map.setSky) map.setSky({'sky-color':'#7fb3e6', 'horizon-color':'#dfe9f2', 'fog-color':'#dfe9f2', 'sky-horizon-blend':0.5, 'horizon-fog-blend':0.6, 'fog-ground-blend':0.4});
+    map.easeTo({pitch: 65, duration: 900});
+    if (map.getZoom() < 12) toast('Zoom in close to see hills, ravines and ridges in 3D');
+    else toast('3D on · drag with two fingers or right-click to tilt & rotate');
+  } else {
+    map.setTerrain(null);
+    map.easeTo({pitch: 0, bearing: 0, duration: 700});
+  }
+  store.set('3d', on);
+}
+$('btn3d').onclick = () => set3d($('btn3d').getAttribute('aria-pressed') !== 'true');
+
+/* ---------- parcels: Regrid vector tiles or ArcGIS layer ---------- */
+const pcfg = store.get('parcel', {src:'nys', token:'', url:'', owner:''});
+const parcelUrl = () => pcfg.src === 'nys' ? NYS_PARCELS + '/1' : pcfg.src === 'arcgis' ? pcfg.url : '';
+const ownerField = () => pcfg.src === 'nys' ? 'PRIMARY_OWNER' : pcfg.owner;
+function showParcelCfg() {
+  const src = document.querySelector('input[name=psrc]:checked')?.value;
+  $('cfgRegrid').hidden = src !== 'regrid'; $('cfgArcgis').hidden = src !== 'arcgis';
+}
+if (pcfg.src) document.querySelector(`input[name=psrc][value=${pcfg.src}]`).checked = true;
+$('regridToken').value = pcfg.token; $('arcUrl').value = pcfg.url; $('arcOwner').value = pcfg.owner;
+document.querySelectorAll('input[name=psrc]').forEach(r => r.onchange = showParcelCfg);
+showParcelCfg();
+$('saveParcel').onclick = () => {
+  pcfg.src = document.querySelector('input[name=psrc]:checked')?.value || '';
+  pcfg.token = $('regridToken').value.trim();
+  pcfg.url = $('arcUrl').value.trim().replace(/\/(query)?\/?$/, '');
+  pcfg.owner = $('arcOwner').value.trim();
+  store.set('parcel', pcfg); setupParcels();
+  $('parcelMsg').textContent = pcfg.src ? 'Saved. Zoom in to level 14+ to see property lines.' : 'Choose a source first.';
+};
+function setupParcels() {
+  ['rg-fill','rg-line'].forEach(l => map.getLayer(l) && map.removeLayer(l));
+  if (map.getSource('regrid')) map.removeSource('regrid');
+  map.getSource('arcParcels').setData({type:'FeatureCollection', features:[]});
+  if (pcfg.src === 'regrid' && pcfg.token) {
+    map.addSource('regrid', {type:'vector', minzoom:10, maxzoom:21, attribution:'Parcels © Regrid',
+      tiles:[`https://tiles.regrid.com/api/v1/parcels/{z}/{x}/{y}.mvt?token=${encodeURIComponent(pcfg.token)}`]});
+    map.addLayer({id:'rg-fill', type:'fill', source:'regrid', 'source-layer':'parcels', paint:{'fill-color':'#ffd23f', 'fill-opacity':0.04}}, 'hi-fill');
+    map.addLayer({id:'rg-line', type:'line', source:'regrid', 'source-layer':'parcels', paint:{'line-color':'#ffd23f', 'line-width':['interpolate',['linear'],['zoom'],12,0.5,17,2]}}, 'hi-fill');
+  }
+  applyLayers(); loadArcParcels();
+}
+let arcCtl;
+async function loadArcParcels() {
+  const url = parcelUrl();
+  if (!url || !prefs.par) return;
+  if (map.getZoom() < 14) { map.getSource('arcParcels').setData({type:'FeatureCollection', features:[]}); return; }
+  const b = map.getBounds();
+  const q = new URLSearchParams({where:'1=1', geometry:[b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].join(','),
+    geometryType:'esriGeometryEnvelope', inSR:'4326', spatialRel:'esriSpatialRelIntersects', outFields:'*', outSR:'4326', f:'geojson', resultRecordCount:'2000'});
+  arcCtl?.abort(); arcCtl = new AbortController();
+  try {
+    const r = await fetch(`${url}/query?${q}`, {signal: arcCtl.signal});
+    const j = await r.json();
+    if (j.error) throw new Error(j.error.message);
+    map.getSource('arcParcels').setData(j);
+  } catch (e) { if (e.name !== 'AbortError') toast('Parcel layer error: ' + e.message); }
+}
+map.on('moveend', loadArcParcels);
+
+/* ---------- reading attributes ---------- */
+const pick = (props, ...patterns) => {
+  const keys = Object.keys(props || {});
+  for (const p of patterns) { const k = keys.find(k => p.test(k) && props[k] != null && String(props[k]).trim() !== ''); if (k) return props[k]; }
+  return '';
+};
+function ownerOf(p) {
+  const of = ownerField();
+  if (of && p[of]) return p[of];
+  return pick(p, /^owner$/i, /^own(er)?_?name1?$/i, /owner.?name/i, /^owner1$/i, /own/i, /^name$/i);
+}
+function ringArea(ring) { // m², equirectangular approx — fine at parcel scale
+  const R = 6378137, lat0 = ring[0][1] * Math.PI / 180; let a = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const [x1, y1] = ring[i], [x2, y2] = ring[i + 1];
+    a += (x1 * Math.cos(lat0)) * y2 - (x2 * Math.cos(lat0)) * y1;
+  }
+  return Math.abs(a / 2) * (Math.PI / 180) ** 2 * R * R;
+}
+function acresOf(geom) {
+  if (!geom) return null;
+  const polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.type === 'MultiPolygon' ? geom.coordinates : [];
+  const m2 = polys.reduce((s, p) => s + ringArea(p[0]) - p.slice(1).reduce((h, r) => h + ringArea(r), 0), 0);
+  return m2 ? m2 / 4046.86 : null;
+}
+const esriToGeo = g => g && g.rings ? {type:'Polygon', coordinates:g.rings} : null;
+
+/* ---------- elevation & GPS helpers ---------- */
+const tileCache = new Map();
+async function elevationAt(ll) {
+  if (map.getTerrain()) { const e = map.queryTerrainElevation(ll); if (e != null) return e / prefs.ex; }
+  const z = 14, n = 2 ** z, lat = ll.lat * Math.PI / 180;
+  const fx = (ll.lng + 180) / 360 * n, fy = (1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * n;
+  const key = `${Math.floor(fx)}/${Math.floor(fy)}`;
+  let ctx = tileCache.get(key);
+  if (!ctx) {
+    const img = new Image(); img.crossOrigin = 'anonymous';
+    img.src = TERRARIUM.replace('{z}', z).replace('{x}', Math.floor(fx)).replace('{y}', Math.floor(fy));
+    await img.decode();
+    const c = document.createElement('canvas'); c.width = c.height = 256;
+    ctx = c.getContext('2d', {willReadFrequently: true}); ctx.drawImage(img, 0, 0); tileCache.set(key, ctx);
+  }
+  const [r, g, b] = ctx.getImageData(Math.floor((fx % 1) * 256), Math.floor((fy % 1) * 256), 1, 1).data;
+  return r * 256 + g + b / 256 - 32768;
+}
+let me = null, meMarker = null;
+function distBearing(a, b) {
+  const R = 6371008.8, toR = d => d * Math.PI / 180;
+  const dLat = toR(b.lat - a.lat), dLng = toR(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toR(a.lat)) * Math.cos(toR(b.lat)) * Math.sin(dLng / 2) ** 2;
+  const d = 2 * R * Math.asin(Math.sqrt(h));
+  const y = Math.sin(dLng) * Math.cos(toR(b.lat)), x = Math.cos(toR(a.lat)) * Math.sin(toR(b.lat)) - Math.sin(toR(a.lat)) * Math.cos(toR(b.lat)) * Math.cos(dLng);
+  const brg = (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+  const dirs = ['N','NE','E','SE','S','SW','W','NW'];
+  const yd = d * 1.09361;
+  return `${yd < 1760 ? Math.round(yd) + ' yd' : (d / 1609.34).toFixed(2) + ' mi'} ${dirs[Math.round(brg / 45) % 8]} (${Math.round(brg)}°)`;
+}
+$('btnLocate').onclick = () => {
+  if (!navigator.geolocation) return toast('GPS not available in this browser');
+  toast('Finding you…');
+  navigator.geolocation.watchPosition(p => {
+    const first = !me;
+    me = {lng: p.coords.longitude, lat: p.coords.latitude};
+    if (!meMarker) { const el = document.createElement('div'); el.className = 'me'; meMarker = new maplibregl.Marker({element: el}).setLngLat(me).addTo(map); }
+    meMarker.setLngLat(me);
+    if (first) map.flyTo({center: me, zoom: Math.max(map.getZoom(), 15)});
+  }, err => toast('Location blocked: ' + err.message), {enableHighAccuracy: true});
+};
+
+/* ---------- county owner lookups (counties not in the free NYS layer) ---------- */
+const COUNTY_LINKS = {
+  'saratoga county': [
+    ['Saratoga parcel map', 'https://spatial.vhb.com/SaratogaMapViewer'],
+    ['Saratoga property records', 'https://saratoga.sdgnys.com']],
+  'washington county': [
+    ['Washington parcel map', 'https://gis.washingtoncountyny.gov/'],
+    ['Washington property records', 'https://imo.washingtoncountyny.gov']]
+};
+async function placeOf(ll) {
+  try {
+    const r = await (await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&zoom=14&lat=${ll.lat}&lon=${ll.lng}`)).json();
+    const a = r.address || {};
+    return {county: a.county || '', town: a.town || a.village || a.hamlet || a.city || a.municipality || '', state: a.state || ''};
+  } catch { return {county:'', town:'', state:''}; }
+}
+
+/* ---------- tap the land: who owns it? ---------- */
+const kv = rows => '<dl class="kv">' + rows.filter(r => r[1] !== '' && r[1] != null).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') + '</dl>';
+const setHi = geom => map.getSource('hi').setData(geom ? {type:'Feature', geometry:geom, properties:{}} : {type:'FeatureCollection', features:[]});
+function showInfo(html) { $('info').hidden = false; $('infoBody').innerHTML = html; }
+$('infoClose').onclick = () => { $('info').hidden = true; setHi(null); };
+
+async function identify(e) {
+  const ll = e.lngLat, parts = [];
+  const placeP = placeOf(ll);
+  const head = `<h2>${fmt(ll.lat, ll.lng)}</h2>`;
+  showInfo(head + '<p class="note">Looking up land ownership…</p>');
+  let hiGeom = null;
+
+  // private parcel
+  const rendered = map.queryRenderedFeatures(e.point, {layers: ['rg-fill','arc-fill'].filter(l => map.getLayer(l))});
+  let parcel = rendered[0] ? {props: rendered[0].properties, geom: rendered[0].geometry} : null;
+  if (!parcel && parcelUrl() && prefs.par) {
+    try {
+      const q = new URLSearchParams({geometry:`${ll.lng},${ll.lat}`, geometryType:'esriGeometryPoint', inSR:'4326', spatialRel:'esriSpatialRelIntersects', outFields:'*', outSR:'4326', f:'geojson'});
+      const j = await (await fetch(`${parcelUrl()}/query?${q}`)).json();
+      if (j.features?.[0]) parcel = {props: j.features[0].properties, geom: j.features[0].geometry};
+    } catch {}
+  }
+  if (parcel) {
+    const p = parcel.props, ac = pick(p, /^ll_gisacre$/i, /gis_?acre/i, /deeded_?acre/i, /acre/i) || (acresOf(parcel.geom)?.toFixed(1) ?? '');
+    hiGeom = parcel.geom;
+    parts.push(`<span class="tag priv">Private parcel</span>` + kv([
+      ['Owner', ownerOf(p) || 'Not in this dataset'],
+      ['Mailing', [pick(p, /mail_?addr/i, /mailadd/i), pick(p, /mail_?city/i), pick(p, /mail_?state/i)].filter(Boolean).join(', ')],
+      ['Site address', pick(p, /^parcel_?addr/i, /^address$/i, /site_?addr/i, /situs/i, /headline/i)],
+      ['Town', [pick(p, /citytown_?name/i, /^muni/i), pick(p, /county_?name/i)].filter(Boolean).join(', ')],
+      ['Acres', ac && (+ac).toFixed ? (+ac).toFixed(1) : ac],
+      ['Land use', pick(p, /prop_?class/i, /land_?use/i, /usedesc/i)],
+      ['Parcel ID', pick(p, /^print_?key$/i, /swis_?sbl/i, /^parcelnumb$/i, /parcel_?id/i, /^pin$/i, /apn/i, /sbl/i)]
+    ]));
+  }
+
+  const b0 = map.getBounds(), c0 = map.getCanvas();
+  const idParams = layers => new URLSearchParams({geometry:`${ll.lng},${ll.lat}`, geometryType:'esriGeometryPoint', sr:'4326', layers, tolerance:'1',
+    mapExtent:[b0.getWest(), b0.getSouth(), b0.getEast(), b0.getNorth()].join(','), imageDisplay:`${c0.clientWidth},${c0.clientHeight},96`, returnGeometry:'true', f:'json'});
+  let decHit = false;
+
+  // NYS DEC state land (State Forests, WMAs, Forest Preserve, Unique Areas)
+  if (prefs.dec && map.getZoom() >= 7) {
+    try {
+      const j = await (await fetch(`${NYS_DEC}/identify?${idParams('all:2')}`)).json();
+      const r = (j.results || [])[0];
+      if (r) {
+        const a = r.attributes || {}; decHit = true;
+        if (!hiGeom) hiGeom = esriToGeo(r.geometry);
+        parts.push(`<span class="tag pub">NYS DEC state land</span><h2>${esc(pick(a, /facility/i, /^name$/i, /unit_?name/i, /name/i) || r.value || 'DEC land')}</h2>` + kv([
+          ['Category', pick(a, /category/i, /^type$/i)],
+          ['Class', pick(a, /class/i)],
+          ['Region', pick(a, /region/i)],
+          ['Acres', (v => v ? Math.round(+v).toLocaleString() : '')(pick(a, /acre/i))]
+        ]) + `<p class="note">Check DEC rules for this property (season dates, permits, tree-stand regulations) before hunting.</p>`);
+      }
+    } catch {}
+  }
+
+  // public land (PAD-US)
+  if (prefs.pub && map.getZoom() >= 6 && !decHit) {
+    try {
+      const b = map.getBounds(), c = map.getCanvas();
+      const q = new URLSearchParams({geometry:`${ll.lng},${ll.lat}`, geometryType:'esriGeometryPoint', sr:'4326', layers:'visible', tolerance:'1',
+        mapExtent:[b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].join(','), imageDisplay:`${c.clientWidth},${c.clientHeight},96`, returnGeometry:'true', f:'json'});
+      const j = await (await fetch(`${PADUS}/identify?${q}`)).json();
+      const seen = new Set();
+      for (const r of (j.results || []).slice(0, 3)) {
+        const a = r.attributes || {};
+        const name = pick(a, /unit_?n(a)?m/i, /unit name/i, /loc_?nm/i, /name/i) || r.value || 'Protected area';
+        if (seen.has(name)) continue; seen.add(name);
+        if (!hiGeom) hiGeom = esriToGeo(r.geometry);
+        parts.push(`<span class="tag pub">Public / protected land</span><h2>${esc(name)}</h2>` + kv([
+          ['Managed by', pick(a, /mang_?name/i, /manager name/i, /agency/i)],
+          ['Type', pick(a, /mang_?type/i, /manager type/i)],
+          ['Designation', pick(a, /d_?des_?tp/i, /^des_?tp$/i, /designation type/i)],
+          ['Public access', pick(a, /pub_?access/i, /public access/i)],
+          ['Acres', (v => v ? Math.round(+v).toLocaleString() : '')(pick(a, /gis_?acres/i, /acres/i))]
+        ]));
+      }
+    } catch {}
+  }
+  setHi(hiGeom);
+  const place = await placeP;
+  const links = COUNTY_LINKS[place.county.toLowerCase()];
+  const hasParcel = parts.some(x => x.includes('tag priv'));
+  if (links && !hasParcel) parts.push(`<span class="tag priv">Owner lookup</span><p class="note">${esc(place.county)} doesn’t share owner names in New York’s free map data.
+    Open the county’s free parcel map, find this spot (copy the coordinates below or search the address), and tap the parcel to see the owner.</p>
+    <div class="btnrow">${links.map(([t, u]) => `<a class="linkbtn" href="${u}" target="_blank" rel="noopener">${esc(t)} ↗</a>`).join('')}</div>`);
+  if (!parts.length) parts.push(`<p class="note">No parcel or public-land record found here. ${pcfg.src === 'nys'
+    ? 'This county may not share owner data with New York State. Turn on <b>Counties with owner data</b> under Layers, or use Regrid / the county’s own GIS layer.'
+    : pcfg.src ? '' : 'Choose a parcel source under <b>Layers</b> to see owner names.'}</p>`);
+
+  let extra = [place.town, place.county].filter(Boolean).join(', ');
+  try { extra += `${extra ? ' · ' : ''}Elevation ${Math.round((await elevationAt(ll)) * FT).toLocaleString()} ft`; } catch {}
+  if (me) extra += `${extra ? ' · ' : ''}${distBearing(me, ll)} from you`;
+  showInfo(head + (extra ? `<p class="note">${esc(extra)}</p>` : '') + parts.join('<hr class="sep">') +
+    `<div class="btnrow"><button class="primary" id="pinHere">Drop pin here</button><button id="copyLL">Copy coordinates</button></div>`);
+  $('pinHere').onclick = () => { $('info').hidden = true; editWaypoint(null, ll); };
+  $('copyLL').onclick = () => navigator.clipboard.writeText(fmt(ll.lat, ll.lng)).then(() => toast('Copied'), () => toast(fmt(ll.lat, ll.lng)));
+}
+
+/* ---------- waypoints ---------- */
+let wps = store.get('wps', []);
+const markers = new Map();
+const saveWps = () => { store.set('wps', wps); drawMarkers(); renderList(); };
+function drawMarkers() {
+  markers.forEach(m => m.remove()); markers.clear();
+  for (const w of wps) {
+    const el = document.createElement('div'); el.className = 'pin'; el.innerHTML = pinSvg(typeOf(w.type)); el.title = w.name;
+    el.addEventListener('click', ev => { ev.stopPropagation(); showWaypoint(w); });
+    const m = new maplibregl.Marker({element: el, anchor: 'bottom', draggable: true}).setLngLat([w.lng, w.lat]).addTo(map);
+    m.on('dragend', () => { const p = m.getLngLat(); w.lng = p.lng; w.lat = p.lat; store.set('wps', wps); toast(`Moved “${w.name}”`); });
+    markers.set(w.id, m);
+  }
+}
+async function showWaypoint(w) {
+  const t = typeOf(w.type), ll = {lng: w.lng, lat: w.lat};
+  let el = ''; try { el = Math.round((await elevationAt(ll)) * FT).toLocaleString() + ' ft'; } catch {}
+  setHi(null);
+  showInfo(`<span class="tag wp">${esc(t.label)}</span><h2>${esc(w.name)}</h2>` + kv([
+    ['Coordinates', fmt(w.lat, w.lng)], ['Elevation', el], ['From you', me ? distBearing(me, ll) : ''],
+    ['Notes', w.notes], ['Added', new Date(w.created).toLocaleDateString()]
+  ]) + `<div class="btnrow"><button class="primary" id="wpEditBtn">Edit</button><button id="wpCopy">Copy coordinates</button></div>`);
+  $('wpEditBtn').onclick = () => { $('info').hidden = true; editWaypoint(w); };
+  $('wpCopy').onclick = () => navigator.clipboard.writeText(fmt(w.lat, w.lng)).then(() => toast('Copied'), () => toast(fmt(w.lat, w.lng)));
+}
+function renderList() {
+  const f = $('wpFilter').value.toLowerCase();
+  const items = wps.filter(w => !f || (w.name + ' ' + w.notes + ' ' + typeOf(w.type).label).toLowerCase().includes(f));
+  $('wpEmpty').hidden = wps.length > 0;
+  $('wpList').innerHTML = items.map(w => `<li data-id="${esc(w.id)}"><span class="ic">${iconSvg(typeOf(w.type))}</span><span><b>${esc(w.name)}</b><small>${esc(typeOf(w.type).label)} · ${fmt(w.lat, w.lng)}</small></span></li>`).join('');
+}
+$('wpFilter').oninput = renderList;
+$('wpList').onclick = e => {
+  const li = e.target.closest('li'); if (!li) return;
+  const w = wps.find(x => x.id === li.dataset.id); if (!w) return;
+  if (matchMedia('(max-width:600px)').matches) panels.list.hidden = true;
+  map.flyTo({center: [w.lng, w.lat], zoom: Math.max(map.getZoom(), 16)}); showWaypoint(w);
+};
+
+$('wpTypes').innerHTML = TYPES.map(t => `<label><input type="radio" name="wptype" value="${t.id}"><span>${iconSvg(t)}${t.label}</span></label>`).join('');
+let editing = null, editLL = null;
+function editWaypoint(w, ll) {
+  editing = w; editLL = w ? {lng: w.lng, lat: w.lat} : ll;
+  $('dlgTitle').textContent = w ? 'Edit waypoint' : 'New waypoint';
+  $('wpName').value = w ? w.name : `Stand ${wps.filter(x => x.type === 'stand').length + 1}`;
+  $('wpNotes').value = w ? w.notes : '';
+  document.querySelector(`input[name=wptype][value=${w ? w.type : 'stand'}]`).checked = true;
+  $('wpPos').textContent = fmt(editLL.lat, editLL.lng);
+  $('wpDelete').hidden = !w; $('dlg').hidden = false; $('wpName').focus(); $('wpName').select();
+}
+document.querySelectorAll('input[name=wptype]').forEach(r => r.onchange = () => {
+  if (!editing && /^(Stand|Ground blind|Trail cam|Feeder|Bedding|Scrape|Harvest|Parking|Other)( \/ \w+)? \d+$/.test($('wpName').value)) {
+    const t = typeOf(r.value); $('wpName').value = `${t.label} ${wps.filter(x => x.type === t.id).length + 1}`;
+  }
+});
+$('wpCancel').onclick = () => $('dlg').hidden = true;
+$('dlg').onclick = e => { if (e.target === $('dlg')) $('dlg').hidden = true; };
+$('wpForm').onsubmit = e => {
+  e.preventDefault();
+  const data = {name: $('wpName').value.trim() || 'Waypoint', notes: $('wpNotes').value.trim(), type: document.querySelector('input[name=wptype]:checked').value};
+  if (editing) Object.assign(editing, data);
+  else wps.push({id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...data, lng: editLL.lng, lat: editLL.lat, created: Date.now()});
+  $('dlg').hidden = true; saveWps(); toast(editing ? 'Waypoint updated' : `Saved “${data.name}”`);
+};
+let delArmed = false;
+$('wpDelete').onclick = () => {
+  if (!delArmed) { delArmed = true; $('wpDelete').textContent = 'Tap again to delete'; setTimeout(() => { delArmed = false; $('wpDelete').textContent = 'Delete'; }, 3000); return; }
+  wps = wps.filter(w => w !== editing); delArmed = false; $('wpDelete').textContent = 'Delete';
+  $('dlg').hidden = true; saveWps(); toast('Waypoint deleted');
+};
+
+/* add-pin mode */
+let adding = false;
+const setAdding = on => { adding = on; $('btnAdd').setAttribute('aria-pressed', on); $('addHint').hidden = !on; map.getCanvas().style.cursor = on ? 'crosshair' : ''; };
+$('btnAdd').onclick = () => setAdding(!adding);
+$('cancelAdd').onclick = () => setAdding(false);
+map.on('click', e => {
+  if (adding) { setAdding(false); editWaypoint(null, e.lngLat); return; }
+  identify(e);
+});
+
+/* export / import */
+function download(name, text, type) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type})); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const xml = s => esc(s).replace(/&#39;/g, '&apos;');
+$('expGpx').onclick = () => download('hunt-waypoints.gpx',
+  `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Ridgeline Hunt Map" xmlns="http://www.topografix.com/GPX/1/1">\n` +
+  wps.map(w => `  <wpt lat="${w.lat}" lon="${w.lng}"><name>${xml(w.name)}</name><desc>${xml(w.notes)}</desc><type>${xml(typeOf(w.type).label)}</type></wpt>`).join('\n') + '\n</gpx>\n', 'application/gpx+xml');
+$('expJson').onclick = () => download('hunt-waypoints.geojson', JSON.stringify({type:'FeatureCollection',
+  features: wps.map(w => ({type:'Feature', geometry:{type:'Point', coordinates:[w.lng, w.lat]}, properties:{name:w.name, type:w.type, notes:w.notes, created:w.created}}))}, null, 2), 'application/geo+json');
+$('impFile').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return; const text = await f.text(); let added = 0;
+  const add = (lng, lat, name, notes, type) => { if (isFinite(lng) && isFinite(lat)) { wps.push({id: Math.random().toString(36).slice(2, 10), name: name || 'Imported', notes: notes || '', type: TYPES.find(t => t.id === type || t.label === type)?.id || 'other', lng, lat, created: Date.now()}); added++; } };
+  try {
+    if (/^\s*</.test(text)) {
+      const d = new DOMParser().parseFromString(text, 'application/xml');
+      d.querySelectorAll('wpt').forEach(p => add(+p.getAttribute('lon'), +p.getAttribute('lat'), p.querySelector('name')?.textContent, p.querySelector('desc')?.textContent, p.querySelector('type')?.textContent));
+    } else {
+      (JSON.parse(text).features || []).filter(ft => ft.geometry?.type === 'Point').forEach(ft => add(+ft.geometry.coordinates[0], +ft.geometry.coordinates[1], ft.properties?.name, ft.properties?.notes, ft.properties?.type));
+    }
+    saveWps(); toast(`Imported ${added} waypoint${added === 1 ? '' : 's'}`);
+  } catch (err) { toast('Could not read that file'); }
+  e.target.value = '';
+};
+
+/* ---------- search ---------- */
+$('searchForm').onsubmit = async e => {
+  e.preventDefault();
+  const q = $('searchInput').value.trim(); if (!q) return;
+  const m = q.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/);
+  if (m) { map.flyTo({center: [+m[2], +m[1]], zoom: 15}); return; }
+  try {
+    const r = await (await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=${encodeURIComponent(q)}`)).json();
+    if (!r[0]) return toast('Place not found');
+    const bb = r[0].boundingbox.map(Number);
+    map.fitBounds([[bb[2], bb[0]], [bb[3], bb[1]]], {maxZoom: 15, padding: 40});
+  } catch { toast('Search unavailable'); }
+};
+
+/* ---------- start ---------- */
+map.on('load', () => {
+  setupParcels(); drawMarkers();
+  if (store.get('3d', false)) set3d(true);
+  if (!pcfg.src) toast('Tip: open Layers to connect parcel owner data');
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { $('dlg').hidden = true; setAdding(false); Object.values(panels).forEach(p => p.hidden = true); }
+});
+}
