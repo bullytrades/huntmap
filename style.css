@@ -17,7 +17,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px soli
 .danger{background:transparent;border-color:#c0392b;color:#ff8a7a}
 input[type=search],input[type=text],input[type=url],input[type=password],textarea,#wpName{width:100%;background:#0e1712;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:16px}
 
-.top{position:fixed;top:max(12px,env(safe-area-inset-top));left:12px;right:84px;z-index:5;display:flex;justify-content:flex-start}
+.top{flex-direction:column;gap:6px;position:fixed;top:max(12px,env(safe-area-inset-top));left:12px;right:84px;z-index:5;display:flex;justify-content:flex-start}
 .search{display:flex;gap:6px;width:min(420px,100%);background:var(--panel);padding:6px;border-radius:14px;box-shadow:0 6px 20px rgba(0,0,0,.35)}
 .search button{background:var(--orange);color:#1a0d03;font-weight:700;border:0}
 
@@ -108,3 +108,8 @@ h3{margin:18px 0 8px;font-size:13px;color:var(--mute);font-weight:600}
 .linkbtn:focus-visible{outline:3px solid var(--orange)}
 .status{padding-left:18px;margin:0}
 .status li{margin:4px 0}
+.results{list-style:none;margin:0;padding:6px;width:min(420px,100%);max-height:55vh;overflow-y:auto;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+.results .rh{color:var(--mute);font-size:13px;padding:8px 10px 4px}
+.results button{display:block;width:100%;text-align:left;background:transparent;border:0;border-radius:10px;padding:10px}
+.results button:hover,.results button:focus-visible{background:rgba(255,106,19,.16)}
+.results b{display:block;font-size:16px}.results small{color:var(--mute);font-size:13px}

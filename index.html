@@ -5,16 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Ridgeline Hunt Map</title>
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
 <div id="map"></div>
 
 <header class="top">
   <form id="searchForm" class="search" autocomplete="off">
-    <input id="searchInput" type="search" placeholder="Search place or lat, lon" aria-label="Search">
+    <input id="searchInput" type="search" placeholder="Owner name, place, or lat, lon" aria-label="Search">
     <button type="submit" aria-label="Search">Go</button>
   </form>
+  <ul id="results" class="results" hidden></ul>
 </header>
 
 <nav class="tools" aria-label="Map tools">
@@ -114,6 +115,6 @@
 
 <script src="vendor/maplibre-gl.js"></script>
 <script src="vendor/maplibre-contour.min.js"></script>
-<script src="app.js?v=9"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>

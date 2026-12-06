@@ -186,7 +186,7 @@ function setupParcels() {
 const COUNTY_SERVICES = [
   {name:'Saratoga County', url:'https://spatialags.vhb.com/arcgis/rest/services/29820_Saratoga/NY_County_Saratoga/MapServer', status:'Connecting…'}
 ];
-const APP_VERSION = 9;
+const APP_VERSION = 10;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.layer}`);
 function renderStatus() {
@@ -232,6 +232,10 @@ async function discoverCounty(c, i) {
     const L = layers.find(l => /tax.?parcel/i.test(l.name) && !bad.test(l.name)) || layers.find(l => /parcel/i.test(l.name) && !bad.test(l.name));
     if (!L) throw new Error('no parcel layer found (layers: ' + layers.map(l => l.name).slice(0, 8).join(', ') + ')');
     c.layer = L.id;
+    try {
+      const info = await (await fetch(`${c.url}/${L.id}?f=json`)).json();
+      c.ownerFields = (info.fields || []).filter(f => /owner|own_?n(a)?me|^own\d?$/i.test(f.name) && !/type|class|code|cd$|occ|flag/i.test(f.name) && /String/i.test(f.type)).map(f => f.name);
+    } catch {}
     // Prefer bare shapes (we draw clean yellow lines, no labels); fall back to the county's image with labels turned off.
     const q = new URLSearchParams({where:'1=1', geometry:'-73.6,43.1,-73.599,43.101', geometryType:'esriGeometryEnvelope', inSR:'4326', outFields:'*', outSR:'4326'});
     try {
@@ -377,6 +381,18 @@ async function placeOf(ll) {
 }
 
 /* ---------- tap the land: who owns it? ---------- */
+function parcelHtml(p, ac) {
+  return `<span class="tag priv">Private parcel</span>` + kv([
+    ['Owner', ownerOf(p) || 'Not in this dataset'],
+    ['Mailing', [pick(p, /mail_?addr/i, /mailadd/i), pick(p, /mail_?city/i), pick(p, /mail_?state/i)].filter(Boolean).join(', ')],
+    ['Site address', pick(p, /^parcel_?addr/i, /^address$/i, /site_?addr/i, /situs/i, /^loc(ation)?$/i, /headline/i)],
+    ['Town', [pick(p, /citytown_?name/i, /^muni/i), pick(p, /county_?name/i)].filter(Boolean).join(', ')],
+    ['Acres', ac && (+ac).toFixed ? (+ac).toFixed(1) : ac],
+    ['Land use', pick(p, /prop_?class/i, /land_?use/i, /usedesc/i)],
+    ['Parcel ID', pick(p, /^print_?key$/i, /swis_?sbl/i, /^parcelnumb$/i, /parcel_?id/i, /^pin$/i, /apn/i, /sbl/i)]
+  ]);
+}
+const acresFor = (p, geom) => pick(p, /^ll_gisacre$/i, /gis_?acre/i, /deeded_?acre/i, /acre/i) || (acresOf(geom)?.toFixed(1) ?? '');
 const kv = rows => '<dl class="kv">' + rows.filter(r => r[1] !== '' && r[1] != null).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') + '</dl>';
 const setHi = geom => map.getSource('hi').setData(geom ? {type:'Feature', geometry:geom, properties:{}} : {type:'FeatureCollection', features:[]});
 function showInfo(html) { $('info').hidden = false; $('infoBody').innerHTML = html; }
@@ -420,15 +436,7 @@ async function identify(e) {
   if (parcel) {
     const p = parcel.props, ac = pick(p, /^ll_gisacre$/i, /gis_?acre/i, /deeded_?acre/i, /acre/i) || (acresOf(parcel.geom)?.toFixed(1) ?? '');
     hiGeom = parcel.geom;
-    parts.push(`<span class="tag priv">Private parcel</span>` + kv([
-      ['Owner', ownerOf(p) || 'Not in this dataset'],
-      ['Mailing', [pick(p, /mail_?addr/i, /mailadd/i), pick(p, /mail_?city/i), pick(p, /mail_?state/i)].filter(Boolean).join(', ')],
-      ['Site address', pick(p, /^parcel_?addr/i, /^address$/i, /site_?addr/i, /situs/i, /headline/i)],
-      ['Town', [pick(p, /citytown_?name/i, /^muni/i), pick(p, /county_?name/i)].filter(Boolean).join(', ')],
-      ['Acres', ac && (+ac).toFixed ? (+ac).toFixed(1) : ac],
-      ['Land use', pick(p, /prop_?class/i, /land_?use/i, /usedesc/i)],
-      ['Parcel ID', pick(p, /^print_?key$/i, /swis_?sbl/i, /^parcelnumb$/i, /parcel_?id/i, /^pin$/i, /apn/i, /sbl/i)]
-    ]));
+    parts.push(parcelHtml(p, ac));
   }
 
   const b0 = map.getBounds(), c0 = map.getCanvas();
@@ -604,24 +612,89 @@ $('impFile').onchange = async e => {
   e.target.value = '';
 };
 
-/* ---------- search ---------- */
+/* ---------- search: places, coordinates, and owner names ---------- */
+const words = q => q.toUpperCase().replace(/[^A-Z0-9 &'-]/g, ' ').split(/\s+/).filter(w => w.length > 1);
+const matchesAll = (text, ws) => { const t = String(text || '').toUpperCase(); return ws.every(w => t.includes(w)); };
+const sqlLike = w => `UPPER(%F) LIKE '%${w.replace(/'/g, "''")}%'`;
+let countyReady = Promise.resolve();
+async function searchOwners(q) {
+  await countyReady;
+  const ws = words(q); if (!ws.length) return [];
+  const key = ws.slice().sort((a, b) => b.length - a.length)[0]; // longest word, usually the last name
+  const jobs = [];
+  // county servers (e.g. Saratoga): "find" works even where map queries are restricted
+  for (const c of COUNTY_SERVICES.filter(c => c.layer != null)) {
+    jobs.push((async () => {
+      const ps = new URLSearchParams({searchText: key, contains: 'true', layers: String(c.layer), sr: '4326', returnGeometry: 'true', f: 'json'});
+      if (c.ownerFields?.length) ps.set('searchFields', c.ownerFields.join(','));
+      const j = await (await fetch(`${c.url}/find?${ps}`)).json();
+      if (j.error) throw new Error(j.error.message);
+      return (j.results || []).map(r => ({props: r.attributes || {}, geom: esriToGeo(r.geometry), src: c.name}));
+    })());
+  }
+  // NYS free parcels / custom ArcGIS layer with a known owner field
+  const u = parcelUrl(), of = ownerField();
+  if (u && of) {
+    jobs.push((async () => {
+      const ps = new URLSearchParams({where: ws.map(w => sqlLike(w).replace('%F', of)).join(' AND '), outFields: '*', outSR: '4326', returnGeometry: 'true'});
+      return (await arcQuery(u, ps)).map(f => ({props: f.properties, geom: f.geometry, src: 'NY State parcels'}));
+    })());
+  }
+  const out = (await Promise.allSettled(jobs)).flatMap(r => r.status === 'fulfilled' ? r.value : []);
+  const seen = new Set();
+  return out.filter(r => r.geom && matchesAll(ownerOf(r.props) || Object.values(r.props).join(' '), ws))
+    .filter(r => { const k = ownerOf(r.props) + '|' + JSON.stringify(r.geom.coordinates[0][0]); return !seen.has(k) && seen.add(k); })
+    .slice(0, 30);
+}
+function bboxOf(geom) {
+  let w = 180, s = 90, e = -180, n = -90;
+  for (const ring of geom.coordinates) for (const [x, y] of ring) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
+  return [[w, s], [e, n]];
+}
+function openParcel(r) {
+  $('results').hidden = true;
+  map.fitBounds(bboxOf(r.geom), {padding: 60, maxZoom: 17});
+  setHi(r.geom);
+  showInfo(`<h2>${esc(ownerOf(r.props) || 'Property')}</h2>` + parcelHtml(r.props, acresFor(r.props, r.geom)) +
+    `<p class="note">From ${esc(r.src)} records</p>`);
+}
+let lastResults = [];
+function showResults(owners, places) {
+  lastResults = owners;
+  const rows = [];
+  if (owners.length) rows.push('<li class="rh">Landowners</li>', ...owners.map((r, k) => {
+    const p = r.props, ac = acresFor(p, r.geom);
+    const where = [pick(p, /^parcel_?addr/i, /^address$/i, /site_?addr/i, /situs/i, /loc/i), pick(p, /citytown_?name/i, /^muni/i, /town/i)].filter(Boolean).join(', ');
+    return `<li><button type="button" data-o="${k}"><b>${esc(ownerOf(p) || 'Owner')}</b><small>${esc([where, ac ? (+ac).toFixed(1) + ' ac' : ''].filter(Boolean).join(' · '))}</small></button></li>`;
+  }));
+  if (places.length) rows.push('<li class="rh">Places</li>', ...places.map((pl, k) => `<li><button type="button" data-p="${k}"><b>${esc(pl.display_name.split(',')[0])}</b><small>${esc(pl.display_name.split(',').slice(1, 3).join(','))}</small></button></li>`));
+  if (!rows.length) rows.push('<li class="rh">No landowners or places found. Owner search covers Saratoga County and NY State parcel data.</li>');
+  $('results').innerHTML = rows.join(''); $('results').hidden = false;
+  $('results').onclick = ev => {
+    const bt = ev.target.closest('button'); if (!bt) return;
+    if (bt.dataset.o) openParcel(lastResults[+bt.dataset.o]);
+    else { const bb = places[+bt.dataset.p].boundingbox.map(Number); $('results').hidden = true; map.fitBounds([[bb[2], bb[0]], [bb[3], bb[1]]], {maxZoom: 15, padding: 40}); }
+  };
+}
 $('searchForm').onsubmit = async e => {
   e.preventDefault();
   const q = $('searchInput').value.trim(); if (!q) return;
   const m = q.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/);
-  if (m) { map.flyTo({center: [+m[2], +m[1]], zoom: 15}); return; }
-  try {
-    const r = await (await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=${encodeURIComponent(q)}`)).json();
-    if (!r[0]) return toast('Place not found');
-    const bb = r[0].boundingbox.map(Number);
-    map.fitBounds([[bb[2], bb[0]], [bb[3], bb[1]]], {maxZoom: 15, padding: 40});
-  } catch { toast('Search unavailable'); }
+  if (m) { $('results').hidden = true; map.flyTo({center: [+m[2], +m[1]], zoom: 15}); return; }
+  $('results').innerHTML = '<li class="rh">Searching landowners and places…</li>'; $('results').hidden = false;
+  const [owners, places] = await Promise.all([
+    searchOwners(q).catch(() => []),
+    fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=4&countrycodes=us&viewbox=-74.2,43.6,-73.2,42.8&q=${encodeURIComponent(q)}`).then(r => r.json()).catch(() => [])
+  ]);
+  showResults(owners, places);
 };
+$('searchInput').addEventListener('input', () => { if (!$('searchInput').value) $('results').hidden = true; });
+map.on('click', () => { $('results').hidden = true; });
 
 /* ---------- start ---------- */
 map.on('load', () => {
   setupParcels(); drawMarkers(); renderStatus();
-  COUNTY_SERVICES.forEach(discoverCounty);
+  countyReady = Promise.all(COUNTY_SERVICES.map(discoverCounty));
   if (store.get('3d', false)) set3d(true);
   if (!pcfg.src) toast('Tip: open Layers to connect parcel owner data');
 });
