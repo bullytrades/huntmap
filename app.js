@@ -109,7 +109,7 @@ function applyLayers() {
   vis('roads', prefs.base === 'hybrid'); vis('places', prefs.base === 'hybrid');
   vis('padus', prefs.pub); vis('dec', prefs.dec); vis('nyscov', prefs.cov); vis('hill', prefs.hill);
   vis('contour-line', prefs.con); vis('contour-label', prefs.con);
-  ['arc-fill','arc-line','rg-fill','rg-line'].forEach(l => vis(l, prefs.par));
+  ['arc-fill','arc-line','rg-fill','rg-line','cty0'].forEach(l => vis(l, prefs.par));
   if (map.getTerrain()) map.setTerrain({source:'terrain', exaggeration: prefs.ex});
   store.set('prefs', prefs);
 }
@@ -179,12 +179,34 @@ function setupParcels() {
 const COUNTY_SERVICES = [
   {name:'Saratoga County', url:'https://spatialags.vhb.com/arcgis/rest/services/29820_Saratoga/NY_County_Saratoga/MapServer', status:'Connecting…'}
 ];
-const APP_VERSION = 5;
+const APP_VERSION = 6;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.layer}`);
 function renderStatus() {
   $('srcStatus').innerHTML = COUNTY_SERVICES.map(c => `<li><b>${esc(c.name)} parcels:</b> ${esc(c.status)}</li>`).join('') +
     `<li><b>NY State parcels:</b> ${esc(nysStatus)}</li><li>App version ${APP_VERSION}</li>`;
+}
+async function countyRaster(c, i, L, j, why) {
+      c.mode = 'raster';
+      // Try the county's picture restyled (yellow lines, no labels), then labels-off only, then as-is. Keep the first that renders.
+      const dyn = drawingInfo => '&dynamicLayers=' + encodeURIComponent(JSON.stringify([{id: L.id, source: {type:'mapLayer', mapLayerId: L.id}, drawingInfo}]));
+      const tries = [
+        ['clean yellow lines', dyn({showLabels: false, renderer: {type:'simple', symbol: {type:'esriSFS', style:'esriSFSNull', outline: {type:'esriSLS', style:'esriSLSSolid', color:[255,210,63,255], width:1.5}}}})],
+        ['no labels', dyn({showLabels: false})],
+        ['county style with labels', '']
+      ];
+      let tiles = exportUrl(c.url, 'show:' + L.id), how = tries[2][0];
+      for (const [label, extra] of tries) {
+        if (extra && !j.supportsDynamicLayers) continue;
+        try {
+          const test = await (await fetch(`${c.url}/export?bbox=-8190000,5325000,-8189000,5326000&bboxSR=3857&imageSR=3857&size=256,256&format=png32&transparent=true&f=json&layers=show:${L.id}${extra}`)).json();
+          if (test.href && !test.error) { tiles += extra; how = label; break; }
+        } catch {}
+      }
+      c.status = `connected, image mode: ${how} (“${L.name}”; shapes refused: ${why})`;
+      map.addSource('cty' + i, {type:'raster', tileSize:256, minzoom:13, attribution:c.name, tiles:[tiles]});
+      map.addLayer({id:'cty' + i, type:'raster', source:'cty' + i, layout:{visibility: prefs.par ? 'visible' : 'none'}}, 'arc-fill');
+      renderStatus();
 }
 async function discoverCounty(c, i) {
   try {
@@ -199,15 +221,8 @@ async function discoverCounty(c, i) {
     const q = new URLSearchParams({where:'1=1', geometry:'-73.6,43.1,-73.599,43.101', geometryType:'esriGeometryEnvelope', inSR:'4326', outFields:'*', outSR:'4326', resultRecordCount:'1'});
     try {
       await arcQuery(`${c.url}/${L.id}`, q);
-      c.mode = 'query'; c.status = `connected (“${L.name}”)`; loadArcParcels();
-    } catch {
-      c.mode = 'raster'; c.status = `connected, image mode (“${L.name}”)`;
-      let tiles = exportUrl(c.url, 'show:' + L.id);
-      if (j.supportsDynamicLayers) tiles += '&dynamicLayers=' + encodeURIComponent(JSON.stringify([{id: L.id, source: {type:'mapLayer', mapLayerId: L.id},
-        drawingInfo: {showLabels: false, renderer: {type:'simple', symbol: {type:'esriSFS', style:'esriSFSNull', outline: {type:'esriSLS', style:'esriSLSSolid', color:[255,210,63,255], width:1.5}}}}}]));
-      map.addSource('cty' + i, {type:'raster', tileSize:256, minzoom:13, attribution:c.name, tiles:[tiles]});
-      map.addLayer({id:'cty' + i, type:'raster', source:'cty' + i, layout:{visibility: prefs.par ? 'visible' : 'none'}}, 'arc-fill');
-    }
+      c.mode = 'query'; c.L = L; c.j = j; c.i = i; c.fails = 0; c.status = `connected (“${L.name}”)`; loadArcParcels();
+    } catch (qe) { await countyRaster(c, i, L, j, qe.message); }
   } catch (e) { c.status = 'not reachable: ' + e.message; }
   renderStatus();
 }
@@ -221,12 +236,15 @@ async function arcQuery(u, params, signal) {
   }
   const j = await get('json');
   if (!Array.isArray(j.features)) throw new Error('unexpected reply');
+  const c0 = j.features[0]?.geometry?.rings?.[0]?.[0];
+  if (c0 && (Math.abs(c0[0]) > 180 || Math.abs(c0[1]) > 90)) throw new Error('server ignored lat/lon request');
   fmtOf[u] = 'json';
   return j.features.map(f => ({type:'Feature', properties: f.attributes || {}, geometry: f.geometry && f.geometry.rings ? {type:'Polygon', coordinates: f.geometry.rings} : null})).filter(f => f.geometry);
 }
 let arcCtl;
 async function loadArcParcels() {
-  const urls = [parcelUrl(), ...countyUrls()].filter(Boolean);
+  const qc = COUNTY_SERVICES.filter(c => c.mode === 'query');
+  const urls = [parcelUrl(), ...qc.map(c => `${c.url}/${c.layer}`)].filter(Boolean);
   if (!urls.length || !prefs.par) return;
   if (map.getZoom() < 14) { map.getSource('arcParcels').setData({type:'FeatureCollection', features:[]}); return; }
   const b = map.getBounds();
@@ -235,6 +253,14 @@ async function loadArcParcels() {
   arcCtl?.abort(); arcCtl = new AbortController(); const signal = arcCtl.signal;
   const results = await Promise.allSettled(urls.map(u => arcQuery(u, new URLSearchParams(q), signal)));
   if (signal.aborted) return;
+  const off = parcelUrl() ? 1 : 0;
+  qc.forEach((c, k) => {
+    const r = results[off + k];
+    if (r.status === 'fulfilled') { c.fails = 0; c.status = `connected, clean lines (${r.value.length} parcels in view)`; }
+    else if (r.reason.name !== 'AbortError' && ++c.fails >= 2) countyRaster(c, c.i, c.L, c.j, r.reason.message);
+    else c.status = 'connected, last load failed: ' + r.reason.message;
+  });
+  renderStatus();
   if (parcelUrl()) { const r0 = results[0]; nysStatus = r0.status === 'fulfilled' ? `connected (${r0.value.length} parcels here)` : 'not reachable: ' + r0.reason.message; renderStatus(); }
   map.getSource('arcParcels').setData({type:'FeatureCollection', features: results.flatMap(r => r.status === 'fulfilled' ? r.value : [])});
   const err = results.find((r, i) => r.status === 'rejected' && urls[i] === parcelUrl() && r.reason.name !== 'AbortError');
