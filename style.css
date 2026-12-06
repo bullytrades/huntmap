@@ -106,3 +106,5 @@ h3{margin:18px 0 8px;font-size:13px;color:var(--mute);font-weight:600}
 @media(prefers-reduced-motion:reduce){.toast{transition:none}}
 .linkbtn{display:inline-flex;align-items:center;min-height:44px;padding:10px 14px;border-radius:10px;border:1px solid var(--par);color:var(--par);text-decoration:none;font-weight:600}
 .linkbtn:focus-visible{outline:3px solid var(--orange)}
+.status{padding-left:18px;margin:0}
+.status li{margin:4px 0}

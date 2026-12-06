@@ -175,21 +175,53 @@ function setupParcels() {
   }
   applyLayers(); loadArcParcels();
 }
+/* County parcel services that aren't in the free NYS layer. The browser finds the parcel layer on its own. */
+const COUNTY_SERVICES = [
+  {name:'Saratoga County', url:'https://spatialags.vhb.com/arcgis/rest/services/29820_Saratoga/NY_County_Saratoga/MapServer', status:'Connecting…'}
+];
+const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.layer}`);
+function renderStatus() {
+  $('srcStatus').innerHTML = COUNTY_SERVICES.map(c => `<li><b>${esc(c.name)} parcels:</b> ${esc(c.status)}</li>`).join('');
+}
+async function discoverCounty(c, i) {
+  try {
+    const j = await (await fetch(`${c.url}?f=json`)).json();
+    if (j.error) throw new Error(j.error.message);
+    const layers = j.layers || [];
+    const bad = /label|anno|dimension|text|hook|lot.?line|centroid|point/i;
+    const L = layers.find(l => /tax.?parcel/i.test(l.name) && !bad.test(l.name)) || layers.find(l => /parcel/i.test(l.name) && !bad.test(l.name));
+    if (!L) throw new Error('no parcel layer found (layers: ' + layers.map(l => l.name).slice(0, 8).join(', ') + ')');
+    c.layer = L.id;
+    // Prefer vector features (yellow lines + click owner); fall back to the county's own drawn image.
+    const q = new URLSearchParams({where:'1=1', geometry:'-73.6,43.1,-73.599,43.101', geometryType:'esriGeometryEnvelope', inSR:'4326', outFields:'*', outSR:'4326', f:'geojson', resultRecordCount:'1'});
+    const t = await (await fetch(`${c.url}/${L.id}/query?${q}`)).json();
+    if (t.type === 'FeatureCollection') { c.mode = 'query'; c.status = `connected (“${L.name}”)`; loadArcParcels(); }
+    else {
+      c.mode = 'raster'; c.status = `connected, image mode (“${L.name}”)`;
+      map.addSource('cty' + i, {type:'raster', tileSize:256, minzoom:13, attribution:c.name, tiles:[exportUrl(c.url, 'show:' + L.id)]});
+      map.addLayer({id:'cty' + i, type:'raster', source:'cty' + i, layout:{visibility: prefs.par ? 'visible' : 'none'}}, 'arc-fill');
+    }
+  } catch (e) { c.status = 'not reachable: ' + e.message; }
+  renderStatus();
+}
 let arcCtl;
 async function loadArcParcels() {
-  const url = parcelUrl();
-  if (!url || !prefs.par) return;
+  const urls = [parcelUrl(), ...countyUrls()].filter(Boolean);
+  if (!urls.length || !prefs.par) return;
   if (map.getZoom() < 14) { map.getSource('arcParcels').setData({type:'FeatureCollection', features:[]}); return; }
   const b = map.getBounds();
   const q = new URLSearchParams({where:'1=1', geometry:[b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].join(','),
     geometryType:'esriGeometryEnvelope', inSR:'4326', spatialRel:'esriSpatialRelIntersects', outFields:'*', outSR:'4326', f:'geojson', resultRecordCount:'2000'});
-  arcCtl?.abort(); arcCtl = new AbortController();
-  try {
-    const r = await fetch(`${url}/query?${q}`, {signal: arcCtl.signal});
-    const j = await r.json();
+  arcCtl?.abort(); arcCtl = new AbortController(); const signal = arcCtl.signal;
+  const results = await Promise.allSettled(urls.map(async u => {
+    const j = await (await fetch(`${u}/query?${q}`, {signal})).json();
     if (j.error) throw new Error(j.error.message);
-    map.getSource('arcParcels').setData(j);
-  } catch (e) { if (e.name !== 'AbortError') toast('Parcel layer error: ' + e.message); }
+    return j.features || [];
+  }));
+  if (signal.aborted) return;
+  map.getSource('arcParcels').setData({type:'FeatureCollection', features: results.flatMap(r => r.status === 'fulfilled' ? r.value : [])});
+  const err = results.find((r, i) => r.status === 'rejected' && urls[i] === parcelUrl() && r.reason.name !== 'AbortError');
+  if (err && pcfg.src !== 'nys') toast('Parcel layer error: ' + err.reason.message);
 }
 map.on('moveend', loadArcParcels);
 
@@ -202,7 +234,7 @@ const pick = (props, ...patterns) => {
 function ownerOf(p) {
   const of = ownerField();
   if (of && p[of]) return p[of];
-  return pick(p, /^owner$/i, /^own(er)?_?name1?$/i, /owner.?name/i, /^owner1$/i, /own/i, /^name$/i);
+  return pick(p, /^owner$/i, /^own(er)?_?name1?$/i, /owner.?name/i, /^owner1$/i, /^own/i, /_own/i, /owner/i, /^name$/i);
 }
 function ringArea(ring) { // m², equirectangular approx — fine at parcel scale
   const R = 6378137, lat0 = ring[0][1] * Math.PI / 180; let a = 0;
@@ -295,12 +327,25 @@ async function identify(e) {
   // private parcel
   const rendered = map.queryRenderedFeatures(e.point, {layers: ['rg-fill','arc-fill'].filter(l => map.getLayer(l))});
   let parcel = rendered[0] ? {props: rendered[0].properties, geom: rendered[0].geometry} : null;
-  if (!parcel && parcelUrl() && prefs.par) {
-    try {
-      const q = new URLSearchParams({geometry:`${ll.lng},${ll.lat}`, geometryType:'esriGeometryPoint', inSR:'4326', spatialRel:'esriSpatialRelIntersects', outFields:'*', outSR:'4326', f:'geojson'});
-      const j = await (await fetch(`${parcelUrl()}/query?${q}`)).json();
-      if (j.features?.[0]) parcel = {props: j.features[0].properties, geom: j.features[0].geometry};
-    } catch {}
+  if (!parcel && prefs.par) {
+    const q = new URLSearchParams({geometry:`${ll.lng},${ll.lat}`, geometryType:'esriGeometryPoint', inSR:'4326', spatialRel:'esriSpatialRelIntersects', outFields:'*', outSR:'4326', f:'geojson'});
+    for (const u of [parcelUrl(), ...countyUrls()].filter(Boolean)) {
+      try {
+        const j = await (await fetch(`${u}/query?${q}`)).json();
+        if (j.features?.[0]) { parcel = {props: j.features[0].properties, geom: j.features[0].geometry}; break; }
+      } catch {}
+    }
+  }
+  if (!parcel && prefs.par) {
+    for (const c of COUNTY_SERVICES.filter(c => c.mode === 'raster')) {
+      try {
+        const bb = map.getBounds(), cv = map.getCanvas();
+        const q = new URLSearchParams({geometry:`${ll.lng},${ll.lat}`, geometryType:'esriGeometryPoint', sr:'4326', layers:'all:' + c.layer, tolerance:'1',
+          mapExtent:[bb.getWest(), bb.getSouth(), bb.getEast(), bb.getNorth()].join(','), imageDisplay:`${cv.clientWidth},${cv.clientHeight},96`, returnGeometry:'true', f:'json'});
+        const r = ((await (await fetch(`${c.url}/identify?${q}`)).json()).results || [])[0];
+        if (r) { parcel = {props: r.attributes || {}, geom: esriToGeo(r.geometry)}; break; }
+      } catch {}
+    }
   }
   if (parcel) {
     const p = parcel.props, ac = pick(p, /^ll_gisacre$/i, /gis_?acre/i, /deeded_?acre/i, /acre/i) || (acresOf(parcel.geom)?.toFixed(1) ?? '');
@@ -365,7 +410,7 @@ async function identify(e) {
   setHi(hiGeom);
   const place = await placeP;
   const links = COUNTY_LINKS[place.county.toLowerCase()];
-  const hasParcel = parts.some(x => x.includes('tag priv'));
+  const hasParcel = !!parcel;
   if (links && !hasParcel) parts.push(`<span class="tag priv">Owner lookup</span><p class="note">${esc(place.county)} doesn’t share owner names in New York’s free map data.
     Open the county’s free parcel map, find this spot (copy the coordinates below or search the address), and tap the parcel to see the owner.</p>
     <div class="btnrow">${links.map(([t, u]) => `<a class="linkbtn" href="${u}" target="_blank" rel="noopener">${esc(t)} ↗</a>`).join('')}</div>`);
@@ -505,7 +550,8 @@ $('searchForm').onsubmit = async e => {
 
 /* ---------- start ---------- */
 map.on('load', () => {
-  setupParcels(); drawMarkers();
+  setupParcels(); drawMarkers(); renderStatus();
+  COUNTY_SERVICES.forEach(discoverCounty);
   if (store.get('3d', false)) set3d(true);
   if (!pcfg.src) toast('Tip: open Layers to connect parcel owner data');
 });
