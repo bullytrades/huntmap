@@ -159,3 +159,14 @@ h3{margin:18px 0 8px;font-size:13px;color:var(--mute);font-weight:600}
 .suntab th{color:var(--mute);font-weight:600;font-size:12px;text-align:right;padding:4px}
 .suntab td{text-align:right;padding:7px 4px;border-top:1px solid var(--line);white-space:nowrap}
 .suntab th:first-child,.suntab td:first-child{text-align:left}
+.wide{width:100%}
+.sgrid.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+#trkName{margin:8px 0}
+.recchip{position:fixed;z-index:6;left:50%;transform:translateX(-50%);top:calc(max(12px,env(safe-area-inset-top)) + 64px);background:#ff2d2d;color:#fff;font-weight:700;font-size:14px;padding:6px 14px;border-radius:999px;border:0;min-height:34px;white-space:nowrap;animation:recp 1.6s ease-in-out infinite}
+.recchip.paused{background:#7a2020;animation:none}
+@keyframes recp{50%{opacity:.7}}
+@media(prefers-reduced-motion:reduce){.recchip{animation:none}}
+.tsw{width:14px;height:14px;border-radius:4px;flex:none}
+.offlist li button[aria-pressed]{min-width:56px}
+.offbadge+.recchip,.recchip:not([hidden])~.offbadge{top:calc(max(12px,env(safe-area-inset-top)) + 104px)}
+.sgrid.three div{border-color:var(--line)!important}

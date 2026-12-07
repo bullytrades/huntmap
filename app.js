@@ -64,6 +64,9 @@ const map = new maplibregl.Map({
       arcParcels: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
       hi: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
       offAreas: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
+      tracks: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
+      rec: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
+      recStart: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
       scent: {type:'geojson', data:{type:'FeatureCollection', features:[]}}
     },
     layers: [
@@ -87,6 +90,9 @@ const map = new maplibregl.Map({
       {id:'scent-fill', type:'fill', source:'scent', paint:{'fill-color':['case',['get','ok'],'#ffb347','#ff4d4d'], 'fill-opacity':0.28}},
       {id:'scent-line', type:'line', source:'scent', paint:{'line-color':['case',['get','ok'],'#ffb347','#ff4d4d'], 'line-width':1.5, 'line-dasharray':[2,2]}},
       {id:'off-line', type:'line', source:'offAreas', paint:{'line-color':'#7fd3ff', 'line-width':2, 'line-dasharray':[3,2], 'line-opacity':0.8}},
+      {id:'trk-line', type:'line', source:'tracks', layout:{'line-cap':'round', 'line-join':'round'}, paint:{'line-color':['get','color'], 'line-width':4, 'line-opacity':0.9}},
+      {id:'rec-line', type:'line', source:'rec', layout:{'line-cap':'round', 'line-join':'round'}, paint:{'line-color':'#ff2d2d', 'line-width':5}},
+      {id:'rec-start', type:'circle', source:'recStart', paint:{'circle-radius':7, 'circle-color':'#2fbf5f', 'circle-stroke-color':'#fff', 'circle-stroke-width':2}},
       {id:'hi-fill', type:'fill', source:'hi', paint:{'fill-color':'#ff6a13', 'fill-opacity':0.18}},
       {id:'hi-line', type:'line', source:'hi', paint:{'line-color':'#ff6a13', 'line-width':3}}
     ]
@@ -104,7 +110,7 @@ map.on('mousemove', e => showCoords(e.lngLat));
 map.on('move', () => { if (!matchMedia('(hover:hover)').matches) showCoords(map.getCenter()); });
 
 /* ---------- panels ---------- */
-const panels = {layers: $('panelLayers'), list: $('panelList'), wind: $('panelWind'), off: $('panelOff'), sun: $('panelSun')};
+const panels = {layers: $('panelLayers'), list: $('panelList'), wind: $('panelWind'), off: $('panelOff'), sun: $('panelSun'), trk: $('panelTrk')};
 const openPanel = name => Object.entries(panels).forEach(([k, p]) => p.hidden = k !== name ? true : !p.hidden);
 $('btnLayers').onclick = () => openPanel('layers');
 $('btnList').onclick = () => { renderList(); openPanel('list'); };
@@ -200,7 +206,7 @@ const COUNTY_SERVICES = [
   {name:'Washington County', url:'https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers2/MapServer',
     alt:['https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers/MapServer'], test:[-73.43, 43.13], status:'Connecting…'}
 ];
-const APP_VERSION = 17;
+const APP_VERSION = 18;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.qlayer}`);
 function renderStatus() {
@@ -1040,12 +1046,119 @@ function setOffline(off) {
 window.addEventListener('online', () => setOffline(false));
 window.addEventListener('offline', () => setOffline(true));
 
+/* ---------- tracks: record the walk in ---------- */
+const TRK_COLORS = ['#3fa9ff', '#ffd23f', '#c77dff', '#2fd3a0', '#ff8fab', '#ffffff'];
+let tracks = store.get('tracks', []);
+let rec = store.get('recording', null);   // {pts:[[lng,lat,time]], start, paused}
+let recWatch = null, wakeLock = null;
+const trkDist = pts => { let d = 0; for (let k = 1; k < pts.length; k++) d += distM({lng: pts[k - 1][0], lat: pts[k - 1][1]}, {lng: pts[k][0], lat: pts[k][1]}); return d; };
+const miles = m => m < 160 ? Math.round(m * 1.09361) + ' yd' : (m / 1609.34).toFixed(2) + ' mi';
+const line = pts => ({type:'Feature', properties:{}, geometry:{type:'LineString', coordinates: pts.map(p => [p[0], p[1]])}});
+function drawTracks() {
+  map.getSource('tracks')?.setData({type:'FeatureCollection', features: tracks.filter(t => t.visible && t.pts.length > 1).map(t => ({...line(t.pts), properties:{color: t.color}}))});
+  map.getSource('rec')?.setData({type:'FeatureCollection', features: rec && rec.pts.length > 1 ? [line(rec.pts)] : []});
+  map.getSource('recStart')?.setData({type:'FeatureCollection', features: rec && rec.pts.length ? [{type:'Feature', properties:{}, geometry:{type:'Point', coordinates: rec.pts[0].slice(0, 2)}}] : []});
+}
+async function keepAwake(on) {
+  try {
+    if (on && 'wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+    if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && rec && !rec.paused) { keepAwake(true); startWatch(); } });
+function startWatch() {
+  if (recWatch != null || !navigator.geolocation) return;
+  recWatch = navigator.geolocation.watchPosition(pos => {
+    if (!rec || rec.paused) return;
+    const {longitude: lng, latitude: lat, accuracy} = pos.coords;
+    if (accuracy > 35) return;                        // skip poor GPS fixes
+    const last = rec.pts[rec.pts.length - 1];
+    if (last && distM({lng: last[0], lat: last[1]}, {lng, lat}) < 4) return;  // ignore jitter while standing still
+    rec.pts.push([+lng.toFixed(6), +lat.toFixed(6), Date.now()]);
+    store.set('recording', rec);
+    me = {lng, lat};
+    if (!meMarker) { const el = document.createElement('div'); el.className = 'me'; meMarker = new maplibregl.Marker({element: el}).setLngLat(me).addTo(map); }
+    meMarker.setLngLat(me);
+    drawTracks(); renderRec();
+  }, err => { if (err.code === 1) toast('Location is blocked. Allow location for this app in Settings to record tracks.'); }, {enableHighAccuracy: true, maximumAge: 0});
+}
+function stopWatch() { if (recWatch != null) navigator.geolocation.clearWatch(recWatch); recWatch = null; }
+function renderRec() {
+  const on = !!rec;
+  $('recChip').hidden = !on; $('btnTrk').setAttribute('aria-pressed', on);
+  $('trkIdle').hidden = on; $('trkLive').hidden = !on;
+  if (on) {
+    const d = trkDist(rec.pts), t = Date.now() - rec.start;
+    const back = rec.pts.length && me ? distM(me, {lng: rec.pts[0][0], lat: rec.pts[0][1]}) : 0;
+    $('recChip').textContent = `${rec.paused ? 'Paused' : 'Recording'} · ${miles(d)} · ${dur(t)}`;
+    $('recChip').classList.toggle('paused', !!rec.paused);
+    $('trkStats').innerHTML = `<div><small>Distance</small><b>${miles(d)}</b></div><div><small>Time</small><b>${dur(t)}</b></div><div><small>Back to start</small><b>${rec.pts.length && me ? miles(back) : '—'}</b></div>`;
+    $('trkPause').textContent = rec.paused ? 'Resume' : 'Pause';
+    if (!rec.pts.length) $('trkHint').textContent = 'Waiting for a good GPS fix… step outside if it takes a while.';
+    else $('trkHint').textContent = 'Keep the app open: the screen stays on while recording. If you lock the phone, recording pauses until you come back.';
+  }
+  $('trkList').innerHTML = tracks.length ? tracks.slice().reverse().map(t => `<li>
+      <span class="tsw" style="background:${t.color}"></span>
+      <div><b>${esc(t.name)}</b><small>${new Date(t.created).toLocaleDateString()} · ${miles(t.dist)} · ${dur(t.dur)}</small></div>
+      <button type="button" data-show="${esc(t.id)}" aria-pressed="${t.visible}">${t.visible ? 'Hide' : 'Show'}</button>
+      <button type="button" data-gpx="${esc(t.id)}">GPX</button>
+      <button type="button" class="danger" data-tdel="${esc(t.id)}">Delete</button></li>`).join('')
+    : '<li class="note">No saved tracks yet.</li>';
+}
+$('trkStart').onclick = () => {
+  if (!navigator.geolocation) return toast('GPS not available');
+  rec = {pts: [], start: Date.now(), paused: false}; store.set('recording', rec);
+  keepAwake(true); startWatch(); renderRec(); drawTracks();
+  toast('Recording your track');
+};
+$('trkPause').onclick = () => {
+  if (!rec) return; rec.paused = !rec.paused; store.set('recording', rec);
+  keepAwake(!rec.paused); renderRec();
+};
+$('trkStop').onclick = () => {
+  if (!rec) return;
+  stopWatch(); keepAwake(false);
+  if (rec.pts.length > 1) {
+    const name = $('trkName').value.trim() || `Walk in ${new Date(rec.start).toLocaleDateString([], {month: 'short', day: 'numeric'})}`;
+    tracks.push({id: Date.now().toString(36), name, created: rec.start, pts: rec.pts, dist: trkDist(rec.pts), dur: Date.now() - rec.start, visible: true, color: TRK_COLORS[tracks.length % TRK_COLORS.length]});
+    store.set('tracks', tracks); toast(`Saved “${name}”`);
+  } else toast('Track too short to save');
+  rec = null; store.set('recording', null); $('trkName').value = '';
+  drawTracks(); renderRec();
+};
+$('trkDiscard').onclick = () => {
+  if (!rec) return;
+  if (!$('trkDiscard').dataset.armed) { $('trkDiscard').dataset.armed = '1'; $('trkDiscard').textContent = 'Tap again to discard'; setTimeout(() => { delete $('trkDiscard').dataset.armed; $('trkDiscard').textContent = 'Discard'; }, 3000); return; }
+  delete $('trkDiscard').dataset.armed; $('trkDiscard').textContent = 'Discard';
+  stopWatch(); keepAwake(false); rec = null; store.set('recording', null); drawTracks(); renderRec(); toast('Recording discarded');
+};
+const gpxTrack = t => `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Ridgeline Hunt Map" xmlns="http://www.topografix.com/GPX/1/1">\n<trk><name>${xml(t.name)}</name><trkseg>\n` +
+  t.pts.map(p => `<trkpt lat="${p[1]}" lon="${p[0]}"><time>${new Date(p[2]).toISOString()}</time></trkpt>`).join('\n') + '\n</trkseg></trk>\n</gpx>\n';
+let tdelArmed = null;
+$('trkList').onclick = e => {
+  const sh = e.target.closest('[data-show]'), gx = e.target.closest('[data-gpx]'), dl = e.target.closest('[data-tdel]');
+  if (sh) {
+    const t = tracks.find(x => x.id === sh.dataset.show); t.visible = !t.visible; store.set('tracks', tracks); drawTracks(); renderRec();
+    if (t.visible && t.pts.length) { const xs = t.pts.map(p => p[0]), ys = t.pts.map(p => p[1]); map.fitBounds([[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]], {padding: 60, maxZoom: 17}); }
+  }
+  if (gx) { const t = tracks.find(x => x.id === gx.dataset.gpx); download(t.name.replace(/[^\w -]+/g, '') + '.gpx', gpxTrack(t), 'application/gpx+xml'); }
+  if (dl) {
+    if (tdelArmed !== dl.dataset.tdel) { tdelArmed = dl.dataset.tdel; dl.textContent = 'Tap again'; setTimeout(() => { tdelArmed = null; renderRec(); }, 3000); return; }
+    tdelArmed = null; tracks = tracks.filter(x => x.id !== dl.dataset.tdel); store.set('tracks', tracks); drawTracks(); renderRec(); toast('Track deleted');
+  }
+};
+const openTrk = () => { renderRec(); openPanel('trk'); };
+$('btnTrk').onclick = openTrk; $('recChip').onclick = openTrk;
+setInterval(() => { if (rec) renderRec(); }, 5000);
+
 /* ---------- installable app ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 /* ---------- start ---------- */
 map.on('load', () => {
   setupParcels(); drawMarkers(); renderStatus(); fetchWind(true);
+  drawTracks(); renderRec();
+  if (rec && !rec.paused) { keepAwake(true); startWatch(); toast('Still recording your track'); }
   loadSavedParcels().then(() => { renderOff(); if (offline) setOffline(true); });
   countyReady = Promise.all(COUNTY_SERVICES.map(discoverCounty));
   if (store.get('3d', false)) set3d(true);
