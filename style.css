@@ -170,3 +170,8 @@ h3{margin:18px 0 8px;font-size:13px;color:var(--mute);font-weight:600}
 .offlist li button[aria-pressed]{min-width:56px}
 .offbadge+.recchip,.recchip:not([hidden])~.offbadge{top:calc(max(12px,env(safe-area-inset-top)) + 104px)}
 .sgrid.three div{border-color:var(--line)!important}
+.me2{width:40px;height:40px;position:relative;pointer-events:none}
+.me2 .dot{position:absolute;left:11px;top:11px;width:18px;height:18px;border-radius:50%;background:#2e8bff;border:3px solid #fff;box-shadow:0 0 0 6px rgba(46,139,255,.25),0 2px 6px rgba(0,0,0,.5)}
+.me2 .arrow{position:absolute;inset:0;width:40px;height:40px;display:none;filter:drop-shadow(0 2px 3px rgba(0,0,0,.6))}
+.me2 .arrow path{fill:#2e8bff;stroke:#fff;stroke-width:3;stroke-linejoin:round}
+.me2.has-heading .arrow{display:block}.me2.has-heading .dot{display:none}

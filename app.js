@@ -65,6 +65,7 @@ const map = new maplibregl.Map({
       hi: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
       offAreas: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
       tracks: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
+      acc: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
       rec: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
       recStart: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
       scent: {type:'geojson', data:{type:'FeatureCollection', features:[]}}
@@ -90,6 +91,8 @@ const map = new maplibregl.Map({
       {id:'scent-fill', type:'fill', source:'scent', paint:{'fill-color':['case',['get','ok'],'#ffb347','#ff4d4d'], 'fill-opacity':0.28}},
       {id:'scent-line', type:'line', source:'scent', paint:{'line-color':['case',['get','ok'],'#ffb347','#ff4d4d'], 'line-width':1.5, 'line-dasharray':[2,2]}},
       {id:'off-line', type:'line', source:'offAreas', paint:{'line-color':'#7fd3ff', 'line-width':2, 'line-dasharray':[3,2], 'line-opacity':0.8}},
+      {id:'acc-fill', type:'fill', source:'acc', paint:{'fill-color':'#2e8bff', 'fill-opacity':0.12}},
+      {id:'acc-line', type:'line', source:'acc', paint:{'line-color':'#2e8bff', 'line-width':1, 'line-opacity':0.5}},
       {id:'trk-line', type:'line', source:'tracks', layout:{'line-cap':'round', 'line-join':'round'}, paint:{'line-color':['get','color'], 'line-width':4, 'line-opacity':0.9}},
       {id:'rec-line', type:'line', source:'rec', layout:{'line-cap':'round', 'line-join':'round'}, paint:{'line-color':'#ff2d2d', 'line-width':5}},
       {id:'rec-start', type:'circle', source:'recStart', paint:{'circle-radius':7, 'circle-color':'#2fbf5f', 'circle-stroke-color':'#fff', 'circle-stroke-width':2}},
@@ -206,7 +209,7 @@ const COUNTY_SERVICES = [
   {name:'Washington County', url:'https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers2/MapServer',
     alt:['https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers/MapServer'], test:[-73.43, 43.13], status:'Connecting…'}
 ];
-const APP_VERSION = 18;
+const APP_VERSION = 19;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.qlayer}`);
 function renderStatus() {
@@ -396,16 +399,66 @@ function distBearing(a, b) {
   const yd = d * 1.09361;
   return `${yd < 1760 ? Math.round(yd) + ' yd' : (d / 1609.34).toFixed(2) + ' mi'} ${dirs[Math.round(brg / 45) % 8]} (${Math.round(brg)}°)`;
 }
+/* ---------- my location: always-on arrow ---------- */
+let myHeading = null, compassHeading = null, gpsHeading = null, locWatch = null, accFix = null;
+function meEl() {
+  const el = document.createElement('div'); el.className = 'me2';
+  el.innerHTML = '<svg class="arrow" viewBox="0 0 40 40"><path d="M20 4 31 33 20 27 9 33Z"/></svg><span class="dot"></span>';
+  return el;
+}
+function updateMe(pos) {
+  const c = pos.coords;
+  me = {lng: c.longitude, lat: c.latitude}; accFix = c.accuracy;
+  if (!meMarker) meMarker = new maplibregl.Marker({element: meEl(), rotationAlignment: 'map', pitchAlignment: 'map'}).setLngLat(me).addTo(map);
+  meMarker.setLngLat(me);
+  // moving: GPS direction of travel; standing still: phone compass
+  gpsHeading = (c.heading != null && !isNaN(c.heading) && (c.speed || 0) > 0.7) ? c.heading : null;
+  setHeading();
+  const ring = [];
+  for (let a = 0; a <= 360; a += 15) ring.push(dest(me.lng, me.lat, a, Math.min(c.accuracy || 0, 500)));
+  map.getSource('acc')?.setData({type:'Feature', properties:{}, geometry:{type:'Polygon', coordinates:[ring]}});
+}
+function setHeading() {
+  myHeading = gpsHeading ?? compassHeading;
+  if (!meMarker) return;
+  const el = meMarker.getElement();
+  el.classList.toggle('has-heading', myHeading != null);
+  if (myHeading != null) meMarker.setRotation(myHeading);
+}
+function startLocation() {
+  if (!navigator.geolocation || locWatch != null) return;
+  locWatch = navigator.geolocation.watchPosition(updateMe, err => {
+    if (err.code === 1) { toast('Location is off. Allow location for this app to see where you are.'); navigator.geolocation.clearWatch(locWatch); locWatch = null; }
+  }, {enableHighAccuracy: true, maximumAge: 2000});
+}
+let lastCompass = 0;
+function onOrient(e) {
+  let h = e.webkitCompassHeading != null ? e.webkitCompassHeading : (e.absolute && e.alpha != null ? 360 - e.alpha : null);
+  if (h == null || isNaN(h)) return;
+  const so = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  compassHeading = (h + so + 360) % 360;
+  const now = Date.now(); if (now - lastCompass > 120) { lastCompass = now; setHeading(); }
+}
+let compassOn = false;
+async function startCompass() {
+  if (compassOn) return;
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      if (await DeviceOrientationEvent.requestPermission() !== 'granted') return;   // iPhone: needs a tap
+    }
+    window.addEventListener('deviceorientationabsolute', onOrient, true);
+    window.addEventListener('deviceorientation', onOrient, true);
+    compassOn = true;
+  } catch {}
+}
 $('btnLocate').onclick = () => {
   if (!navigator.geolocation) return toast('GPS not available in this browser');
-  toast('Finding you…');
-  navigator.geolocation.watchPosition(p => {
-    const first = !me;
-    me = {lng: p.coords.longitude, lat: p.coords.latitude};
-    if (!meMarker) { const el = document.createElement('div'); el.className = 'me'; meMarker = new maplibregl.Marker({element: el}).setLngLat(me).addTo(map); }
-    meMarker.setLngLat(me);
-    if (first) map.flyTo({center: me, zoom: Math.max(map.getZoom(), 15)});
-  }, err => toast('Location blocked: ' + err.message), {enableHighAccuracy: true});
+  store.set('compassAsked', true); startCompass(); startLocation();
+  if (me) map.flyTo({center: me, zoom: Math.max(map.getZoom(), 15)});
+  else {
+    toast('Finding you…');
+    navigator.geolocation.getCurrentPosition(p => { updateMe(p); map.flyTo({center: me, zoom: Math.max(map.getZoom(), 15)}); }, () => {}, {enableHighAccuracy: true, timeout: 15000});
+  }
 };
 
 /* ---------- county owner lookups (counties not in the free NYS layer) ---------- */
@@ -1076,9 +1129,7 @@ function startWatch() {
     if (last && distM({lng: last[0], lat: last[1]}, {lng, lat}) < 4) return;  // ignore jitter while standing still
     rec.pts.push([+lng.toFixed(6), +lat.toFixed(6), Date.now()]);
     store.set('recording', rec);
-    me = {lng, lat};
-    if (!meMarker) { const el = document.createElement('div'); el.className = 'me'; meMarker = new maplibregl.Marker({element: el}).setLngLat(me).addTo(map); }
-    meMarker.setLngLat(me);
+    updateMe(pos);
     drawTracks(); renderRec();
   }, err => { if (err.code === 1) toast('Location is blocked. Allow location for this app in Settings to record tracks.'); }, {enableHighAccuracy: true, maximumAge: 0});
 }
@@ -1151,6 +1202,11 @@ const openTrk = () => { renderRec(); openPanel('trk'); };
 $('btnTrk').onclick = openTrk; $('recChip').onclick = openTrk;
 setInterval(() => { if (rec) renderRec(); }, 5000);
 
+// show where I am right away, without waiting for map pictures to finish loading
+startLocation();
+// Android etc.: compass needs no permission. iPhone: it asks the first time you tap GPS.
+if (!(typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function')) startCompass();
+else if (!store.get('compassAsked', false)) setTimeout(() => toast('Tip: tap GPS once to turn on the direction arrow'), 4000);
 /* ---------- installable app ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
