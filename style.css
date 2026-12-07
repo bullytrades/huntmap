@@ -145,3 +145,17 @@ h3{margin:18px 0 8px;font-size:13px;color:var(--mute);font-weight:600}
 .offbadge{position:fixed;z-index:6;left:50%;transform:translateX(-50%);top:calc(max(12px,env(safe-area-inset-top)) + 64px);background:#7fd3ff;color:#04121c;font-weight:700;font-size:14px;padding:6px 14px;border-radius:999px;white-space:nowrap}
 .seg{flex-wrap:wrap}.seg label{min-width:70px}
 @media(max-width:600px){.maplibregl-ctrl-zoom-in,.maplibregl-ctrl-zoom-out{display:none!important}}
+.sunbtn{bottom:calc(max(30px,env(safe-area-inset-bottom)) + 96px)}
+.sunic{width:22px;height:22px;fill:none;stroke:#ffcf5c;stroke-width:2;stroke-linecap:round}
+.sbig{font-size:22px;font-weight:700;margin:6px 0 10px}
+.sgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.sgrid div{background:#0e1712;border:1px solid var(--line);border-radius:10px;padding:8px 6px;text-align:center}
+.sgrid small{display:block;color:var(--mute);font-size:12px}.sgrid b{font-size:16px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.sgrid div:nth-child(2),.sgrid div:nth-child(3){border-color:#ffcf5c}
+.legal{display:flex;flex-direction:column;gap:3px;background:rgba(255,106,19,.12);border:1px solid rgba(255,106,19,.5);border-radius:12px;padding:10px 12px;margin:8px 0;font-size:15px}
+.legal small{color:var(--mute)}
+.scroll{overflow-x:auto}
+.suntab{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+.suntab th{color:var(--mute);font-weight:600;font-size:12px;text-align:right;padding:4px}
+.suntab td{text-align:right;padding:7px 4px;border-top:1px solid var(--line);white-space:nowrap}
+.suntab th:first-child,.suntab td:first-child{text-align:left}

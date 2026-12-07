@@ -104,7 +104,7 @@ map.on('mousemove', e => showCoords(e.lngLat));
 map.on('move', () => { if (!matchMedia('(hover:hover)').matches) showCoords(map.getCenter()); });
 
 /* ---------- panels ---------- */
-const panels = {layers: $('panelLayers'), list: $('panelList'), wind: $('panelWind'), off: $('panelOff')};
+const panels = {layers: $('panelLayers'), list: $('panelList'), wind: $('panelWind'), off: $('panelOff'), sun: $('panelSun')};
 const openPanel = name => Object.entries(panels).forEach(([k, p]) => p.hidden = k !== name ? true : !p.hidden);
 $('btnLayers').onclick = () => openPanel('layers');
 $('btnList').onclick = () => { renderList(); openPanel('list'); };
@@ -200,7 +200,7 @@ const COUNTY_SERVICES = [
   {name:'Washington County', url:'https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers2/MapServer',
     alt:['https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers/MapServer'], test:[-73.43, 43.13], status:'Connecting…'}
 ];
-const APP_VERSION = 16;
+const APP_VERSION = 17;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.qlayer}`);
 function renderStatus() {
@@ -831,6 +831,68 @@ $('searchForm').onsubmit = async e => {
 };
 $('searchInput').addEventListener('input', () => { if (!$('searchInput').value) $('results').hidden = true; });
 map.on('click', () => { $('results').hidden = true; });
+
+/* ---------- sun times (calculated on the phone, works with no service) ---------- */
+// Standard solar position formulas (same approach as NOAA / SunCalc).
+function sunTimes(date, lat, lng) {
+  const rad = Math.PI / 180, day = 864e5, J1970 = 2440588, J2000 = 2451545, e = rad * 23.4397, J0 = 0.0009;
+  const noonLocal = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 12);
+  const d = noonLocal / day - 0.5 + J1970 - J2000;
+  const lw = rad * -lng, phi = rad * lat;
+  const n = Math.round(d - J0 - lw / (2 * Math.PI));
+  const ds = J0 + lw / (2 * Math.PI) + n;
+  const M = rad * (357.5291 + 0.98560028 * ds);
+  const L = M + rad * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M) + 0.0003 * Math.sin(3 * M)) + rad * 102.9372 + Math.PI;
+  const dec = Math.asin(Math.sin(L) * Math.sin(e));
+  const transit = a => J2000 + a + 0.0053 * Math.sin(M) - 0.0069 * Math.sin(2 * L);
+  const Jnoon = transit(ds);
+  const toDate = j => new Date((j + 0.5 - J1970) * day);
+  const at = h => {
+    const c = (Math.sin(h * rad) - Math.sin(phi) * Math.sin(dec)) / (Math.cos(phi) * Math.cos(dec));
+    if (c < -1 || c > 1) return [null, null];
+    const w = Math.acos(c), Jset = transit(J0 + (w + lw) / (2 * Math.PI) + n);
+    return [toDate(Jnoon - (Jset - Jnoon)), toDate(Jset)];
+  };
+  const [sunrise, sunset] = at(-0.833), [dawn, dusk] = at(-6);
+  return {dawn, sunrise, noon: toDate(Jnoon), sunset, dusk};
+}
+const tfmt = t => t ? t.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) : '—';
+const dur = ms => { const m = Math.max(0, Math.round(ms / 60e3)), h = Math.floor(m / 60); return h ? `${h} h ${m % 60} min` : `${m} min`; };
+function renderSun() {
+  const c = map.getCenter(), now = new Date(), t = sunTimes(now, c.lat, c.lng);
+  const tm = new Date(now); tm.setDate(now.getDate() + 1); const t2 = sunTimes(tm, c.lat, c.lng);
+  let chip, count;
+  if (now < t.sunrise) { chip = `Sunrise ${tfmt(t.sunrise)}`; count = `Sunrise in ${dur(t.sunrise - now)}`; }
+  else if (now < t.sunset) { chip = `Sunset ${tfmt(t.sunset)}`; count = `Sunset in ${dur(t.sunset - now)}`; }
+  else { chip = `Sunrise ${tfmt(t2.sunrise)}`; count = `Sun is down · sunrise tomorrow in ${dur(t2.sunrise - now)}`; }
+  $('sunTxt').textContent = chip;
+  if (panels.sun.hidden) return;
+  const after = now > t.dusk, show = after ? t2 : t;  // after dark, show tomorrow
+  const len = show.sunset - show.sunrise;
+  $('sunNow').innerHTML = `<p class="sbig">${esc(count)}</p><h3>${after ? 'Tomorrow' : 'Today'}</h3>
+    <div class="sgrid">
+      <div><small>First light</small><b>${tfmt(show.dawn)}</b></div>
+      <div><small>Sunrise</small><b>${tfmt(show.sunrise)}</b></div>
+      <div><small>Sunset</small><b>${tfmt(show.sunset)}</b></div>
+      <div><small>Last light</small><b>${tfmt(show.dusk)}</b></div>
+    </div>
+    <p class="note">${dur(len)} of daylight · solar noon ${tfmt(show.noon)}</p>
+    <div class="legal"><b>NY legal hunting hours</b>
+      <span>Deer &amp; bear: sunrise to sunset (${tfmt(show.sunrise)} – ${tfmt(show.sunset)})</span>
+      <span>Waterfowl: 30 min before sunrise to sunset (${tfmt(new Date(show.sunrise - 18e5))} – ${tfmt(show.sunset)})</span>
+      <small>Check the current DEC hunting guide; rules can differ by season and species.</small></div>`;
+  const rows = [];
+  for (let k = 0; k < 7; k++) {
+    const dd = new Date(now); dd.setDate(now.getDate() + k); const x = sunTimes(dd, c.lat, c.lng);
+    rows.push(`<tr><td>${k === 0 ? 'Today' : dd.toLocaleDateString([], {weekday: 'short', month: 'numeric', day: 'numeric'})}</td><td>${tfmt(x.dawn)}</td><td>${tfmt(x.sunrise)}</td><td>${tfmt(x.sunset)}</td><td>${tfmt(x.dusk)}</td></tr>`);
+  }
+  $('sunWeek').innerHTML = `<thead><tr><th>Day</th><th>First light</th><th>Sunrise</th><th>Sunset</th><th>Last light</th></tr></thead><tbody>${rows.join('')}</tbody>`;
+  $('sunWhere').textContent = `For the map center (${c.lat.toFixed(3)}, ${c.lng.toFixed(3)}), in your phone's time zone. First and last light = civil twilight.`;
+}
+$('sunBtn').onclick = () => { openPanel('sun'); renderSun(); };
+map.on('moveend', renderSun);
+setInterval(renderSun, 30e3);
+renderSun();
 
 /* ---------- offline areas ---------- */
 // Each saved area is its own cache ("ridgeline-off-<id>"); sw.js serves map tiles from these caches with no service.
