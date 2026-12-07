@@ -28,6 +28,13 @@ input[type=search],input[type=text],input[type=url],input[type=password],textare
 
 .hint{position:fixed;left:50%;transform:translateX(-50%);top:calc(max(12px,env(safe-area-inset-top)) + 64px);z-index:6;background:var(--orange);color:#1a0d03;font-weight:700;padding:8px 8px 8px 16px;border-radius:999px;display:flex;align-items:center;gap:10px;white-space:nowrap}
 .hint button{min-height:34px;padding:4px 12px;background:#1a0d03;color:#fff;border:0;border-radius:999px}
+.measbar{position:fixed;z-index:6;left:12px;right:84px;top:calc(max(12px,env(safe-area-inset-top)) + 64px);background:var(--panel);border:2px solid var(--orange);border-radius:14px;padding:8px 10px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+.measbar .mtxt{display:flex;flex-direction:column;min-width:0}
+.measbar .mtxt b{font-size:20px;font-variant-numeric:tabular-nums;color:var(--orange)}
+.measbar .mtxt span{font-size:12px;opacity:.8}
+.measbar .mbtns{display:flex;gap:6px}
+.measbar button{min-height:38px;padding:4px 12px;border-radius:10px}
+.mlabel{background:rgba(15,25,20,.88);color:#fff;font:700 13px/1 "Barlow",system-ui;padding:4px 7px;border-radius:6px;border:1px solid #ffb347;white-space:nowrap;pointer-events:none;font-variant-numeric:tabular-nums}
 .coords{position:fixed;left:12px;bottom:max(30px,env(safe-area-inset-bottom));z-index:4;background:var(--panel);font:600 13px/1.2 "Barlow",system-ui;padding:6px 10px;border-radius:8px;pointer-events:none;font-variant-numeric:tabular-nums}
 
 .panel{position:fixed;z-index:8;left:12px;top:max(12px,env(safe-area-inset-top));bottom:12px;width:min(360px,calc(100vw - 96px));overflow-y:auto;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 10px 40px rgba(0,0,0,.5);backdrop-filter:blur(6px)}

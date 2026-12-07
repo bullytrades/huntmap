@@ -68,6 +68,7 @@ const map = new maplibregl.Map({
       acc: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
       rec: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
       recStart: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
+      meas: {type:'geojson', data:{type:'FeatureCollection', features:[]}},
       scent: {type:'geojson', data:{type:'FeatureCollection', features:[]}}
     },
     layers: [
@@ -96,6 +97,8 @@ const map = new maplibregl.Map({
       {id:'trk-line', type:'line', source:'tracks', layout:{'line-cap':'round', 'line-join':'round'}, paint:{'line-color':['get','color'], 'line-width':4, 'line-opacity':0.9}},
       {id:'rec-line', type:'line', source:'rec', layout:{'line-cap':'round', 'line-join':'round'}, paint:{'line-color':'#ff2d2d', 'line-width':5}},
       {id:'rec-start', type:'circle', source:'recStart', paint:{'circle-radius':7, 'circle-color':'#2fbf5f', 'circle-stroke-color':'#fff', 'circle-stroke-width':2}},
+      {id:'meas-line', type:'line', source:'meas', filter:['==', ['geometry-type'], 'LineString'], layout:{'line-cap':'round', 'line-join':'round'}, paint:{'line-color':'#ffb347', 'line-width':3, 'line-dasharray':[2, 1.5]}},
+      {id:'meas-pt', type:'circle', source:'meas', filter:['==', ['geometry-type'], 'Point'], paint:{'circle-radius':6, 'circle-color':'#ffb347', 'circle-stroke-color':'#1a0d03', 'circle-stroke-width':2}},
       {id:'hi-fill', type:'fill', source:'hi', paint:{'fill-color':'#ff6a13', 'fill-opacity':0.18}},
       {id:'hi-line', type:'line', source:'hi', paint:{'line-color':'#ff6a13', 'line-width':3}}
     ]
@@ -209,7 +212,7 @@ const COUNTY_SERVICES = [
   {name:'Washington County', url:'https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers2/MapServer',
     alt:['https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers/MapServer'], test:[-73.43, 43.13], status:'Connecting…'}
 ];
-const APP_VERSION = 21;
+const APP_VERSION = 22;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.qlayer}`);
 function renderStatus() {
@@ -770,9 +773,50 @@ $('wpDelete').onclick = () => {
 /* add-pin mode */
 let adding = false;
 const setAdding = on => { adding = on; $('btnAdd').setAttribute('aria-pressed', on); $('addHint').hidden = !on; map.getCanvas().style.cursor = on ? 'crosshair' : ''; };
-$('btnAdd').onclick = () => setAdding(!adding);
+$('btnAdd').onclick = () => { if (measuring) setMeasuring(false); setAdding(!adding); };
 $('cancelAdd').onclick = () => setAdding(false);
+/* measure distance: tap points, see each leg and the total */
+let measuring = false, measPts = [], measLabels = [];
+const fmtLen = m => { const yd = m * 1.09361; return yd < 1760 ? Math.round(yd).toLocaleString() + ' yd' : (m / 1609.34).toFixed(2) + ' mi'; };
+const bearing = (a, b) => { const r = Math.PI / 180, y = Math.sin((b.lng - a.lng) * r) * Math.cos(b.lat * r), x = Math.cos(a.lat * r) * Math.sin(b.lat * r) - Math.sin(a.lat * r) * Math.cos(b.lat * r) * Math.cos((b.lng - a.lng) * r); return (Math.atan2(y, x) / r + 360) % 360; };
+const DIR8 = ['N','NE','E','SE','S','SW','W','NW'];
+function drawMeas() {
+  const src = map.getSource('meas');
+  if (src) src.setData({type:'FeatureCollection', features: [
+    ...(measPts.length > 1 ? [{type:'Feature', properties:{}, geometry:{type:'LineString', coordinates: measPts.map(p => [p.lng, p.lat])}}] : []),
+    ...measPts.map(p => ({type:'Feature', properties:{}, geometry:{type:'Point', coordinates:[p.lng, p.lat]}}))]});
+  measLabels.forEach(m => m.remove()); measLabels = [];
+  let total = 0;
+  for (let k = 1; k < measPts.length; k++) {
+    const a = measPts[k - 1], b = measPts[k], d = distM(a, b); total += d;
+    {
+      const el = document.createElement('div'); el.className = 'mlabel'; el.textContent = fmtLen(d);
+      measLabels.push(new maplibregl.Marker({element: el}).setLngLat([(a.lng + b.lng) / 2, (a.lat + b.lat) / 2]).addTo(map));
+    }
+  }
+  const n = measPts.length;
+  $('measTotal').textContent = n < 2 ? (n ? 'Tap the next point' : 'Tap the map to start') : fmtLen(total);
+  if (n >= 2) {
+    const a = measPts[n - 2], b = measPts[n - 1], br = bearing(a, b);
+    $('measSub').textContent = (n > 2 ? `${n - 1} legs · last leg ` : 'Heading ') + `${DIR8[Math.round(br / 45) % 8]} ${Math.round(br)}°`;
+  } else $('measSub').textContent = n ? '' : 'Tap points along your route';
+  $('measUndo').disabled = !n;
+  $('measMe').hidden = !me;
+}
+function setMeasuring(on) {
+  measuring = on; $('btnMeas').setAttribute('aria-pressed', on); $('measBar').hidden = !on;
+  if (on) { setAdding(false); $('info').hidden = true; Object.values(panels).forEach(p => p.hidden = true); }
+  else measPts = [];
+  map.getCanvas().style.cursor = on ? 'crosshair' : '';
+  drawMeas();
+}
+$('btnMeas').onclick = () => setMeasuring(!measuring);
+$('measDone').onclick = () => setMeasuring(false);
+$('measUndo').onclick = () => { measPts.pop(); drawMeas(); };
+$('measMe').onclick = () => { if (!me) return toast('Waiting for GPS…'); measPts.unshift({lng: me.lng, lat: me.lat}); drawMeas(); };
+
 map.on('click', e => {
+  if (measuring) { measPts.push({lng: e.lngLat.lng, lat: e.lngLat.lat}); drawMeas(); return; }
   if (adding) { setAdding(false); editWaypoint(null, e.lngLat); return; }
   identify(e);
 });
@@ -1273,6 +1317,6 @@ map.on('load', () => {
   if (!pcfg.src) toast('Tip: open Layers to connect parcel owner data');
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { $('dlg').hidden = true; setAdding(false); Object.values(panels).forEach(p => p.hidden = true); }
+  if (e.key === 'Escape') { $('dlg').hidden = true; setAdding(false); if (measuring) setMeasuring(false); Object.values(panels).forEach(p => p.hidden = true); }
 });
 }
