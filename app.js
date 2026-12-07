@@ -200,7 +200,7 @@ const COUNTY_SERVICES = [
   {name:'Washington County', url:'https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers2/MapServer',
     alt:['https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers/MapServer'], test:[-73.43, 43.13], status:'Connecting…'}
 ];
-const APP_VERSION = 15;
+const APP_VERSION = 16;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.qlayer}`);
 function renderStatus() {
@@ -317,14 +317,16 @@ async function loadArcParcels() {
   const off = parcelUrl() ? 1 : 0;
   qc.forEach((c, k) => {
     const r = results[off + k];
-    if (r.status === 'fulfilled') { c.fails = 0; c.lastCount = r.value.length; c.status = `connected, clean lines (${r.value.length} parcels in view)`; }
-    else if (r.reason.name !== 'AbortError' && ++c.fails >= 2) countyRaster(c, c.i, c.L, c.j, r.reason.message);
+    if (r.status === 'fulfilled') { c.fails = 0; c.lastCount = r.value.length; if (r.value.length) c.okOnce = true; c.status = `connected, clean lines (${r.value.length} parcels in view)`; }
+    // once clean lines have worked, a weak-signal failure must not switch to the numbered county images
+    else if (r.reason.name !== 'AbortError' && !c.okOnce && ++c.fails >= 2) countyRaster(c, c.i, c.L, c.j, r.reason.message);
     else c.status = 'connected, last load failed: ' + r.reason.message;
   });
   renderStatus();
   if (parcelUrl()) { const r0 = results[0]; nysStatus = r0.status === 'fulfilled' ? `connected (${r0.value.length} parcels here)` : 'not reachable: ' + r0.reason.message; renderStatus(); }
   let feats = results.flatMap(r => r.status === 'fulfilled' ? r.value : []);
   if (!feats.length && savedParcels.length) feats = savedParcels.filter(f => bboxHit(f, b));
+  if (!feats.length && results.some(r => r.status === 'rejected' && r.reason.name !== 'AbortError')) return; // keep what's showing
   map.getSource('arcParcels').setData({type:'FeatureCollection', features: feats});
   const err = results.find((r, i) => r.status === 'rejected' && urls[i] === parcelUrl() && r.reason.name !== 'AbortError');
   if (err && pcfg.src !== 'nys') toast('Parcel layer error: ' + err.reason.message);
@@ -453,7 +455,7 @@ async function identify(e) {
         if (fs[0]) {
           parcel = {props: fs[0].properties, geom: fs[0].geometry};
           const c = COUNTY_SERVICES.find(c => c.mode === 'query' && u === `${c.url}/${c.qlayer}`);
-          if (c && c.lastCount === 0 && prefs.par) countyRaster(c, c.i, c.L, c.j, 'lines came back empty');
+          if (c && c.lastCount === 0 && !c.okOnce && prefs.par) countyRaster(c, c.i, c.L, c.j, 'lines came back empty');
           break;
         }
       } catch {}
