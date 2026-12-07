@@ -1158,7 +1158,7 @@ function renderRec() {
 }
 $('trkStart').onclick = () => {
   if (!navigator.geolocation) return toast('GPS not available');
-  rec = {pts: [], start: Date.now(), paused: false}; store.set('recording', rec);
+  rec = {pts: me && accFix != null && accFix <= 35 ? [[+me.lng.toFixed(6), +me.lat.toFixed(6), Date.now()]] : [], start: Date.now(), paused: false}; store.set('recording', rec);
   keepAwake(true); startWatch(); renderRec(); drawTracks();
   toast('Recording your track');
 };
