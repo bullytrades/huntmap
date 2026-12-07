@@ -212,7 +212,7 @@ const COUNTY_SERVICES = [
   {name:'Washington County', url:'https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers2/MapServer',
     alt:['https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers/MapServer'], test:[-73.43, 43.13], status:'Connecting…'}
 ];
-const APP_VERSION = 22;
+const APP_VERSION = 23;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.qlayer}`);
 function renderStatus() {
@@ -1191,7 +1191,35 @@ function offerSharedPin(sp) {
   };
   if (location.hash.startsWith('#pin=')) history.replaceState(null, '', location.pathname + location.search);
 }
-function checkPinLink() { const sp = readPinLink(location.hash); if (sp) offerSharedPin(sp); }
+function checkPinLink() {
+  const sp = readPinLink(location.hash); if (sp) return offerSharedPin(sp);
+  const m = location.hash.match(/^#import=([A-Za-z0-9_-]+)/); if (m) offerImport(m[1]);
+}
+
+/* ---------- moving to the new web address ---------- */
+// Pins live in the browser per web address, so the old address hands them to the new one inside a link.
+const NEW_HOME = 'https://huntridgeline.github.io/';
+if (location.hostname === 'bullytrades.github.io') $('moveBtn').hidden = false;
+$('moveBtn').onclick = () => {
+  const data = {wps, tracks};
+  let link = NEW_HOME + '#import=' + b64u(JSON.stringify(data));
+  if (link.length > 1500000) link = NEW_HOME + '#import=' + b64u(JSON.stringify({wps, tracks: []}));
+  location.href = link;
+};
+function offerImport(code) {
+  let d; try { d = JSON.parse(unb64u(code)); } catch { return toast('That move link did not work'); }
+  history.replaceState(null, '', location.pathname + location.search);
+  const newW = (d.wps || []).filter(w => isFinite(w.lat) && isFinite(w.lng) && !wps.some(x => x.id === w.id || (Math.abs(x.lat - w.lat) < 1e-6 && Math.abs(x.lng - w.lng) < 1e-6)));
+  const newT = (d.tracks || []).filter(t => Array.isArray(t.pts) && !tracks.some(x => x.id === t.id));
+  if (!newW.length && !newT.length) return toast('Your pins and tracks are already here');
+  showInfo(`<span class="tag wp">Welcome to the new address</span><h2>Bring your stuff over?</h2><p>${newW.length} pin${newW.length === 1 ? '' : 's'} and ${newT.length} track${newT.length === 1 ? '' : 's'} from the old address.</p><div class="btnrow"><button class="primary" id="impYes">Add them</button><button id="impNo">Not now</button></div>`);
+  $('impNo').onclick = () => { $('info').hidden = true; };
+  $('impYes').onclick = () => {
+    wps.push(...newW); saveWps();
+    tracks.push(...newT); store.set('tracks', tracks); drawTracks(); renderRec();
+    $('info').hidden = true; toast(`Added ${newW.length} pins and ${newT.length} tracks`);
+  };
+}
 window.addEventListener('hashchange', checkPinLink);
 
 /* ---------- tracks: record the walk in ---------- */

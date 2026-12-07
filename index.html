@@ -13,7 +13,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Ridgeline">
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=22">
+<link rel="stylesheet" href="style.css?v=23">
 </head>
 <body>
 <div id="map"></div>
@@ -157,6 +157,7 @@
   <ul id="wpList" class="wplist"></ul>
   <p id="wpEmpty" class="note">No pins yet. Tap <b>Pin</b>, then tap the map where your stand is.</p>
   <div class="btnrow">
+    <button id="moveBtn" class="primary" hidden>Move my pins &amp; tracks to the new address</button>
     <button id="expGpx">Export GPX</button>
     <button id="expJson">Export GeoJSON</button>
     <label class="filebtn">Import<input id="impFile" type="file" accept=".gpx,.json,.geojson"></label>
@@ -191,6 +192,6 @@
 
 <script src="vendor/maplibre-gl.js"></script>
 <script src="vendor/maplibre-contour.min.js"></script>
-<script src="app.js?v=22"></script>
+<script src="app.js?v=23"></script>
 </body>
 </html>
