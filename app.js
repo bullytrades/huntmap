@@ -209,7 +209,7 @@ const COUNTY_SERVICES = [
   {name:'Washington County', url:'https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers2/MapServer',
     alt:['https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers/MapServer'], test:[-73.43, 43.13], status:'Connecting…'}
 ];
-const APP_VERSION = 20;
+const APP_VERSION = 21;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.qlayer}`);
 function renderStatus() {
@@ -1113,12 +1113,12 @@ function pinLink(w) {
   return location.origin + location.pathname + '#pin=' + b64u(JSON.stringify(data));
 }
 async function sharePin(w) {
-  const url = pinLink(w), ll = `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`;
-  const text = `${w.name} (${typeOf(w.type).label})${w.winds?.length ? ' · good winds ' + w.winds.join(' ') : ''}\n${ll}\nOpen in Ridgeline: ${url}\nApple Maps: https://maps.apple.com/?ll=${ll}&q=${encodeURIComponent(w.name)}\nGoogle Maps: https://www.google.com/maps/search/?api=1&query=${ll}`;
+  const url = pinLink(w);
+  const text = `${w.name} (${typeOf(w.type).label})${w.winds?.length ? ' · good winds ' + w.winds.join(' ') : ''}`;
   try {
-    if (navigator.share) { await navigator.share({title: w.name, text}); return; }
+    if (navigator.share) { await navigator.share({title: w.name, text, url}); return; }
   } catch (e) { if (e.name === 'AbortError') return; }
-  try { await navigator.clipboard.writeText(text); toast('Share message copied. Paste it into a text to your buddy.'); }
+  try { await navigator.clipboard.writeText(text + '\n' + url); toast('Link copied. Paste it into a text to your buddy.'); }
   catch { toast('Could not open sharing on this phone'); }
 }
 function readPinLink(str) {
