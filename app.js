@@ -209,7 +209,7 @@ const COUNTY_SERVICES = [
   {name:'Washington County', url:'https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers2/MapServer',
     alt:['https://gis.washingtoncountyny.gov/arcgis/rest/services/Layers/MapServer'], test:[-73.43, 43.13], status:'Connecting…'}
 ];
-const APP_VERSION = 19;
+const APP_VERSION = 20;
 let nysStatus = 'not checked yet (zoom in close)';
 const countyUrls = () => COUNTY_SERVICES.filter(c => c.mode === 'query').map(c => `${c.url}/${c.qlayer}`);
 function renderStatus() {
@@ -709,8 +709,9 @@ async function showWaypoint(w) {
     ['Good winds', (w.winds || []).join(', ') || (isStand(w) ? 'Not set (Edit to add)' : '')],
     ['Right now', windOk(w) === null ? '' : `${windOk(w) ? 'Good' : 'Bad'} wind: ${wind.dir} ${wind.mph} mph`],
     ['Notes', w.notes], ['Added', new Date(w.created).toLocaleDateString()]
-  ]) + `<div class="btnrow"><button class="primary" id="wpEditBtn">Edit</button><button id="wpCopy">Copy coordinates</button></div>`);
+  ]) + `<div class="btnrow"><button class="primary" id="wpEditBtn">Edit</button><button id="wpShare">Share</button><button id="wpCopy">Copy coordinates</button></div>`);
   $('wpEditBtn').onclick = () => { $('info').hidden = true; editWaypoint(w); };
+  $('wpShare').onclick = () => sharePin(w);
   $('wpCopy').onclick = () => navigator.clipboard.writeText(fmt(w.lat, w.lng)).then(() => toast('Copied'), () => toast(fmt(w.lat, w.lng)));
 }
 function renderList() {
@@ -879,6 +880,8 @@ function showResults(owners, places) {
 $('searchForm').onsubmit = async e => {
   e.preventDefault();
   const q = $('searchInput').value.trim(); if (!q) return;
+  const sp = readPinLink(q);
+  if (sp) { $('searchInput').value = ''; $('results').hidden = true; offerSharedPin(sp); return; }
   const m = q.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/);
   if (m) { $('results').hidden = true; map.flyTo({center: [+m[2], +m[1]], zoom: 15}); return; }
   $('results').innerHTML = '<li class="rh">Searching landowners and places…</li>'; $('results').hidden = false;
@@ -1099,6 +1102,54 @@ function setOffline(off) {
 window.addEventListener('online', () => setOffline(false));
 window.addEventListener('offline', () => setOffline(true));
 
+/* ---------- share a pin with a buddy ---------- */
+// The pin travels inside the link itself (no account or server needed).
+const b64u = str => btoa(unescape(encodeURIComponent(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = str => decodeURIComponent(escape(atob(str.replace(/-/g, '+').replace(/_/g, '/'))));
+function pinLink(w) {
+  const data = {n: w.name, t: w.type, a: +w.lat.toFixed(6), o: +w.lng.toFixed(6)};
+  if (w.winds?.length) data.w = w.winds;
+  if (w.notes) data.x = w.notes.slice(0, 300);
+  return location.origin + location.pathname + '#pin=' + b64u(JSON.stringify(data));
+}
+async function sharePin(w) {
+  const url = pinLink(w), ll = `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`;
+  const text = `${w.name} (${typeOf(w.type).label})${w.winds?.length ? ' · good winds ' + w.winds.join(' ') : ''}\n${ll}\nOpen in Ridgeline: ${url}\nApple Maps: https://maps.apple.com/?ll=${ll}&q=${encodeURIComponent(w.name)}\nGoogle Maps: https://www.google.com/maps/search/?api=1&query=${ll}`;
+  try {
+    if (navigator.share) { await navigator.share({title: w.name, text}); return; }
+  } catch (e) { if (e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(text); toast('Share message copied. Paste it into a text to your buddy.'); }
+  catch { toast('Could not open sharing on this phone'); }
+}
+function readPinLink(str) {
+  const m = String(str || '').match(/#pin=([A-Za-z0-9_-]+)/); if (!m) return null;
+  try {
+    const d = JSON.parse(unb64u(m[1]));
+    if (!isFinite(d.a) || !isFinite(d.o) || Math.abs(d.a) > 90 || Math.abs(d.o) > 180) return null;
+    return {name: String(d.n || 'Shared pin').slice(0, 60), type: TYPES.some(t => t.id === d.t) ? d.t : 'other', lat: +d.a, lng: +d.o,
+      winds: Array.isArray(d.w) ? d.w.filter(x => DIRS.includes(x)) : [], notes: String(d.x || '').slice(0, 300)};
+  } catch { return null; }
+}
+let sharedMk = null;
+function offerSharedPin(sp) {
+  map.flyTo({center: [sp.lng, sp.lat], zoom: Math.max(map.getZoom(), 16)});
+  try { setHi(null); } catch {}
+  sharedMk?.remove();
+  sharedMk = new maplibregl.Marker({color: typeOf(sp.type).color}).setLngLat([sp.lng, sp.lat]).addTo(map);
+  const have = wps.find(w => Math.abs(w.lat - sp.lat) < 1e-5 && Math.abs(w.lng - sp.lng) < 1e-5);
+  showInfo(`<span class="tag wp">Shared with you</span><h2>${esc(sp.name)}</h2>` + kv([
+    ['Type', typeOf(sp.type).label], ['Coordinates', fmt(sp.lat, sp.lng)], ['Good winds', sp.winds.join(', ')], ['Notes', sp.notes]
+  ]) + `<div class="btnrow">${have ? '<span class="note">Already in your pins</span>' : '<button class="primary" id="spAdd">Add to my pins</button>'}<button id="spNo">Close</button></div>`);
+  $('spNo').onclick = () => { $('info').hidden = true; sharedMk?.remove(); };
+  if (!have) $('spAdd').onclick = () => {
+    const w = {id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...sp, created: Date.now()};
+    wps.push(w); saveWps(); sharedMk?.remove(); $('info').hidden = true; toast(`Added “${sp.name}” to your pins`);
+  };
+  if (location.hash.startsWith('#pin=')) history.replaceState(null, '', location.pathname + location.search);
+}
+function checkPinLink() { const sp = readPinLink(location.hash); if (sp) offerSharedPin(sp); }
+window.addEventListener('hashchange', checkPinLink);
+
 /* ---------- tracks: record the walk in ---------- */
 const TRK_COLORS = ['#3fa9ff', '#ffd23f', '#c77dff', '#2fd3a0', '#ff8fab', '#ffffff'];
 let tracks = store.get('tracks', []);
@@ -1204,6 +1255,7 @@ setInterval(() => { if (rec) renderRec(); }, 5000);
 
 // show where I am right away, without waiting for map pictures to finish loading
 startLocation();
+checkPinLink();
 // Android etc.: compass needs no permission. iPhone: it asks the first time you tap GPS.
 if (!(typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function')) startCompass();
 else if (!store.get('compassAsked', false)) setTimeout(() => toast('Tip: tap GPS once to turn on the direction arrow'), 4000);
